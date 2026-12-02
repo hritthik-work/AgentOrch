@@ -1,0 +1,9 @@
+model_list:
+  - model_name: enterprise-orchestrator
+    litellm_params:
+      model: openai/enterprise-orchestrator
+      api_base: http://orchestrator:8000/v1
+      api_key: os.environ/ORCHESTRATOR_EGRESS_KEY
+litellm_settings:
+  drop_params: true
+  request_timeout: 60
