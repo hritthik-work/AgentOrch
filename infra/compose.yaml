@@ -1,18 +1,19 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: orchestrator
       POSTGRES_USER: orchestrator
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
-    ports: ["5433:5432"]
-    volumes: ["orchestrator_pg:/var/lib/postgresql/data"]
-  litellm:
-    image: ghcr.io/berriai/litellm:main-stable
-    command: ["--config", "/app/config.yaml", "--port", "4000"]
-    volumes: ["./litellm_config.yaml:/app/config.yaml:ro"]
-    environment:
-      ORCHESTRATOR_EGRESS_KEY: ${ORCHESTRATOR_EGRESS_KEY:-local-dev-only}
-    ports: ["4000:4000"]
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the project .env file}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - orchestrator_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orchestrator -d orchestrator"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 volumes:
   orchestrator_pg:

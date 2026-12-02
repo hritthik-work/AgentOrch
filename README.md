@@ -15,7 +15,7 @@ uv sync
 uv run uvicorn app.main:app --reload
 ```
 
-Try `GET /health`, `GET /v1/models`, or `POST /chat` with `{"message":"hello"}`. Start the optional local PostgreSQL and LiteLLM containers with `docker compose -f infra/compose.yaml up -d`. The local LiteLLM configuration is only a virtual-model registration template; configure an approved reasoning model and key before sending requests. Do not use production credentials in an unreviewed local environment.
+Try `GET /health`, `GET /v1/models`, or `POST /chat` with `{"message":"hello"}`. Start local PostgreSQL from Docker Desktop with `docker compose --env-file .env -f infra/compose.yaml up -d postgres`. It listens only on `127.0.0.1:5433`; the database/user are `orchestrator`. Check it with `docker compose --env-file .env -f infra/compose.yaml ps` and stop it with `docker compose --env-file .env -f infra/compose.yaml down` (the database volume is retained). The `.env` file supplies the local password and `DATABASE_URL`. The local LiteLLM configuration is only a virtual-model registration template; configure an approved reasoning model and key before sending requests. Do not use production credentials in an unreviewed local environment.
 
 Chainlit entrypoint: `chainlit run ui/chainlit_app.py`.
 
