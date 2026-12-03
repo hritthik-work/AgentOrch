@@ -1,0 +1,1671 @@
+Yes. After going deeper into Microsoft Agent Framework's documentation, I think we should make **MAF a more fundamental part of the orchestration architecture**, rather than simply using it as an LLM-based intent classifier.
+
+Our previous architecture was essentially a custom Python orchestration engine with a Microsoft Agent Framework agent inside it. We can instead leverage the framework's native workflow engine, harness, executors, conditional edges, sessions, state management and workflow events.
+
+This would reduce the amount of custom orchestration infrastructure we need to maintain.
+
+However, there is an important distinction between a **Harness Agent** and a **Workflow** in MAF. I would use them together, rather than treating them as interchangeable.
+
+# **1. Understanding the Microsoft Agent Framework Harness**
+
+Microsoft provides a built-in agent harness that wraps a chat client with capabilities for autonomous task execution, context management, tool invocation and session continuity.
+
+In Python, this is exposed through the `create_harness_agent()` factory. It is an actual framework capability, not just an architectural terminology.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://devblogs.microsoft.com\&sz=32)
+
+Microsoft Agent Framework+1
+
+
+
+## **Microsoft Agent Framework Harness**
+
+Planning
+
+Context management
+
+Function invocation
+
+Session management
+
+Memory
+
+Tool approvals
+
+Context compaction
+
+Observability
+
+**OpenAI-compatible Chat Client**
+
+Configured to use LiteLLM
+
+**LiteLLM Gateway**
+
+gpt5.6luna / Local Ollama model
+
+The harness provides several capabilities that we were previously planning to implement manually. It also includes optional features for longer-running autonomous work.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn
+
+
+
+## **Which harness capabilities are relevant to our project?**
+
+| Harness capability         | Use in our orchestrator              |
+| -------------------------- | ------------------------------------ |
+| Context management         | Yes                                  |
+| Session continuity         | Yes                                  |
+| Conversation history       | Yes                                  |
+| OpenTelemetry              | Yes                                  |
+| Context compaction         | Useful as conversations grow         |
+| Tool invocation            | Controlled usage                     |
+| Planning and todo tracking | Future multi-agent workflows         |
+| File-based memory          | Prefer database-backed state instead |
+| File access                | Disable                              |
+| Shell execution            | Disable                              |
+| Built-in web search        | Disable                              |
+| Background agents          | Defer                                |
+| Autonomous looping         | Defer                                |
+
+We should configure a **restricted enterprise harness**, not enable every capability that the default harness provides.
+
+In particular, built-in search, file and shell capabilities are unnecessary for this use case and could violate our gateway-only execution principle.
+
+**Enterprise Harness Agent** would be a reasonable name for the central reasoning component.
+
+# **2. Harness vs Workflow — the distinction**
+
+### **Harness Agent**
+
+Intelligence layer
+
+Understands intent, reasons about the available capabilities and decides what should happen.
+
+Dynamic reasoning
+
+Context and memory
+
+Resource selection
+
+Task planning
+
+### **MAF Workflow**
+
+Execution layer
+
+Controls how decisions are executed using explicit, inspectable paths.
+
+Executors
+
+Edges and conditions
+
+Workflow events
+
+State and checkpoints
+
+MAF's native workflow system is specifically intended to coordinate agents, ordinary application code, branching, state and execution events.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn+1
+
+
+
+For our enterprise scenario, the best design is a hybrid:
+
+**The Harness Agent decides. The Workflow validates and executes. The Gateway governs access.**
+
+This gives us agentic intelligence without surrendering deterministic control over enterprise resource invocations.
+
+# **3. Revised architecture — MAF-native orchestration**
+
+This is how I would structure the project now.
+
+**Chainlit**
+
+**API Clients**
+
+**External UIs**
+
+### **LiteLLM Virtual Model**
+
+**enterprise-orchestrator**
+
+**FastAPI — Hosting Layer**
+
+/chat · /v1/chat/completions · /v1/models
+
+## **Microsoft Agent Framework**
+
+Native Workflow Execution Engine
+
+**Entry Executor**
+
+Initialize request and load session
+
+**Harness Agent**
+
+Intent and routing decision
+
+**Dynamic Registry**
+
+Discovered capabilities
+
+**Validation Executor**
+
+Validate decision and permissions
+
+MCP Executor
+
+A2A Executor
+
+Chat Executor
+
+Clarify / Reply
+
+**Response Executor**
+
+Normalize · Preserve sources · Optional synthesis
+
+**Workflow Output**
+
+Final answer and execution metadata
+
+All model and resource execution via gateway
+
+### **Same LiteLLM Gateway**
+
+**LLM**gpt5.6luna
+
+**MCP**19 tools
+
+**A2A**1 agent
+
+### **PostgreSQL**
+
+Sessions · History · Checkpoints · Execution state
+
+### **Langfuse**
+
+Workflow traces · Routing · Usage · Cost
+
+The key architectural change is that our earlier custom execution engine and protocol dispatcher can now become part of the native MAF workflow graph.
+
+We should not build a second workflow engine on top of Microsoft Agent Framework.
+
+# **4. Executors, edges and conditions**
+
+In MAF, an executor is a component that performs a particular operation within a workflow. Edges determine how information moves between executors, and conditional edges allow the workflow to branch according to a validated result.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn+1
+
+
+
+For our V1, we need only a handful of executors.
+
+| Executor             | Responsibility                                 | Uses LLM?  |
+| -------------------- | ---------------------------------------------- | ---------- |
+| `EntryExecutor`      | Initialize request and session                 | No         |
+| `RoutingExecutor`    | Run the Harness Agent against the registry     | Yes        |
+| `ValidationExecutor` | Validate selected resource and arguments       | No         |
+| `MCPExecutor`        | Invoke an MCP tool through LiteLLM             | No         |
+| `A2AExecutor`        | Invoke an A2A agent through LiteLLM            | No         |
+| `ChatExecutor`       | Invoke a registered model or agent model       | Downstream |
+| `ResponseExecutor`   | Normalize and optionally synthesize the result | Optional   |
+
+Notice that **not every executor is an AI agent**.
+
+Most executors should be ordinary deterministic Python operations. Only the components requiring actual reasoning need an LLM.
+
+## **4.1. Workflow routing example**
+
+Interactive workflow illustration — not a live execution
+
+Find our travel reimbursement policy.
+
+Perform a task matching the Foundry agent's skills.
+
+Ask the MAI specialist about its domain.
+
+Can you help me with that thing?
+
+Selected resource
+
+Sinequa Global Search
+
+Execution branch
+
+MCP Executor
+
+The graph itself remains predictable. What changes dynamically is the resource selected by the Harness Agent.
+
+If an eighth MCP server is registered in LiteLLM, we don't need to modify the workflow graph. Its tools simply become additional candidates in the registry and use the existing MCP Executor.
+
+# **5. Workflow events — especially useful for Chainlit**
+
+One advantage of adopting MAF workflows is that we can use native workflow events instead of building an entirely separate execution-event system.
+
+Microsoft Agent Framework exposes events for executor execution, workflow outputs, intermediate results, agent streaming updates and workflow completion.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn+1
+
+
+
+We can consume these events and use them for three purposes.
+
+**MAF Workflow Events**
+
+Executor execution · Intermediate output · Completion · Errors
+
+**Chainlit**
+
+Live execution steps
+
+**Langfuse**
+
+Traces and observations
+
+**PostgreSQL**
+
+Selected execution records
+
+For example, Chainlit could display actual workflow progress like this:
+
+**Workflow execution**
+
+Completed
+
+Illustrative execution of an enterprise search query
+
+EntryExecutor
+
+Session loaded
+
+12 ms
+
+RoutingExecutor
+
+Harness selected enterprise search
+
+780 ms
+
+ValidationExecutor
+
+Resource and arguments validated
+
+4 ms
+
+MCPExecutor
+
+Sinequa Global Search invoked via LiteLLM
+
+1,230 ms
+
+ResponseExecutor
+
+Response normalized
+
+18 ms
+
+Total execution
+
+2.04 seconds
+
+Simulated timings for illustration only.
+
+There is no need for Kafka, RabbitMQ, a separate event broker or custom event-driven microservices.
+
+A simple asynchronous workflow-event consumer should be sufficient for V1.
+
+For gateway-based ingress, remember that standard OpenAI streaming carries assistant output, not arbitrary workflow events. Chainlit can consume sanitized workflow events through a separate authenticated diagnostic channel, correlated to the actual execution.
+
+# **6. Memory, state and persistence**
+
+I agree with introducing PostgreSQL. But we need to differentiate the types of information we intend to store.
+
+Memory, sessions, history and workflow checkpoints are related, but they are not the same thing.
+
+## **6.1. Five types of application state**
+
+| State                | Purpose                                             | Storage recommendation |
+| -------------------- | --------------------------------------------------- | ---------------------- |
+| Resource registry    | Discovered gateway inventory                        | In-memory              |
+| Conversation history | User and assistant messages                         | PostgreSQL             |
+| Agent session        | MAF session and context-provider state              | PostgreSQL             |
+| Workflow state       | Current execution progress and intermediate results | MAF checkpoint storage |
+| Execution metadata   | Status, selected resource, trace ID                 | PostgreSQL             |
+
+Long-term semantic memory, such as remembering user preferences across unrelated conversations, can come later.
+
+We do not need embeddings, pgvector or a vector database for the initial orchestration implementation.
+
+## **6.2. Agent sessions**
+
+MAF provides `AgentSession` to maintain conversation-related state across agent runs.
+
+The framework supports serializing session state and using application-managed storage or dedicated chat history providers.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn+2
+
+
+
+Conceptually:
+
+```
+session = harness_agent.create_session()response = await harness_agent.run(    user_message,    session=session,)
+```
+
+Instead of creating a completely independent session for every conversational turn, we associate it with a persistent conversation ID.
+
+**Conversation session**
+
+session_id: abc-123
+
+Turn 1
+
+**User:** Find the travel policy.
+
+Harness selects Sinequa Global Search.
+
+Turn 2
+
+**User:** What is the reimbursement limit?
+
+Harness understands the earlier travel-policy context.
+
+**PostgreSQL**
+
+Conversation history and serialized session state
+
+One important design decision is to avoid duplicating history.
+
+- For the native `/chat` API, the backend can own conversation history using a session ID.
+- For OpenAI-compatible requests, the client-provided `messages` array should be authoritative unless an explicit server-side session mechanism has been negotiated.
+
+Otherwise, the same messages could be loaded from PostgreSQL and supplied again by the client, increasing token consumption and confusing the agent.
+
+# **7. MAF workflow checkpointing**
+
+This is another capability we should leverage instead of implementing ourselves.
+
+A checkpoint captures workflow progress so that execution can potentially resume from an earlier saved point.
+
+MAF checkpoints can include executor state, pending messages, shared state and pending requests. They are normally created around workflow superstep boundaries.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn+1
+
+
+
+Entry Executor
+
+Checkpoint 1
+
+Routing Executor
+
+Checkpoint 2
+
+Validation Executor
+
+Checkpoint 3
+
+Invocation Executor
+
+Checkpoint 4
+
+Response Executor
+
+Checkpoint 5
+
+Conceptual checkpoint progression. Actual checkpoint boundaries depend on the workflow's superstep execution.
+
+This becomes valuable when our orchestrator starts supporting longer A2A tasks, human approvals, interrupted executions or multi-agent workflows.
+
+## **7.1. Does MAF support PostgreSQL checkpointing natively?**
+
+This is where we need to be careful.
+
+The official Python checkpoint documentation lists these built-in storage implementations:
+
+| Storage provider            | Supported                                                          |
+| --------------------------- | ------------------------------------------------------------------ |
+| `InMemoryCheckpointStorage` | Built-in                                                           |
+| `FileCheckpointStorage`     | Built-in                                                           |
+| `CosmosCheckpointStorage`   | Official integration                                               |
+| PostgreSQL                  | Custom implementation required based on the documentation reviewed |
+
+The framework exposes a `CheckpointStorage` protocol, so we can implement a PostgreSQL-backed provider without replacing the workflow engine.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://learn.microsoft.com\&sz=32)
+
+Microsoft Learn
+
+
+
+Conceptually:
+
+```
+checkpoint_storage = PostgresCheckpointStorage(    database_url=DATABASE_URL)workflow = WorkflowBuilder(    start_executor=entry_executor,    checkpoint_storage=checkpoint_storage,)
+```
+
+Here, `PostgresCheckpointStorage` would be **our own implementation**, not an existing MAF class that we can simply import.
+
+### **What I recommend for V1**
+
+Start with:
+
+- PostgreSQL for conversation history and agent sessions.
+- PostgreSQL for basic workflow execution records.
+- Native `InMemoryCheckpointStorage` for workflow checkpoints.
+- A PostgreSQL checkpoint adapter as a subsequent milestone.
+
+If durable workflow recovery is an actual demonstration requirement, we can prioritize that adapter immediately after the core workflow works.
+
+Persisting checkpoints does not automatically guarantee exactly-once execution. If a downstream agent completes an operation before a checkpoint is committed, restoring the workflow could repeat that operation. We should keep V1 tools read-only and avoid automatic replay of uncertain operations.
+
+# **8. Simple PostgreSQL database design**
+
+We don't need a sophisticated database model.
+
+Four application tables should be sufficient initially, with a fifth table added if we implement durable checkpoints.
+
+### **sessions**
+
+session_id
+
+UUID · PK
+
+principal_id
+
+TEXT
+
+agent_state
+
+JSONB
+
+created_at
+
+TIMESTAMPTZ
+
+updated_at
+
+TIMESTAMPTZ
+
+&#x20;**messages**
+
+id · PK
+
+session_id · FK
+
+role
+
+content
+
+created_at
+
+&#x20;**executions**
+
+execution_id · PK
+
+session_id · FK
+
+trace_id
+
+selected_resource
+
+intent
+
+status
+
+duration_ms
+
+created_at
+
+&#x20;**execution_events**
+
+event_id · PK
+
+execution_id · FK
+
+executor_name
+
+event_type
+
+metadata · JSONB
+
+created_at
+
+&#x20;**checkpoints**
+
+Optional durable storage
+
+checkpoint_id · PK
+
+execution_id · FK
+
+workflow_version
+
+checkpoint_payload
+
+created_at
+
+For the local deployment, we can potentially reuse the same PostgreSQL server already required by LiteLLM or Langfuse, but create a separate application database and database user.
+
+Never write directly into LiteLLM or Langfuse's internal database tables.
+
+In production, use a dedicated application database or an approved managed PostgreSQL deployment.
+
+# **9. How much custom code can we eliminate?**
+
+This approach allows us to use MAF's existing capabilities rather than building competing implementations.
+
+| Previously planned component     | Revised implementation              |
+| -------------------------------- | ----------------------------------- |
+| Custom orchestration engine      | MAF `Workflow`                      |
+| Custom execution lifecycle       | MAF executors and workflow runtime  |
+| Custom protocol branching        | Conditional edges                   |
+| Master routing agent             | MAF Harness Agent                   |
+| Custom context compaction        | MAF harness compaction              |
+| Custom session management        | MAF `AgentSession` + persistence    |
+| Custom workflow state engine     | MAF checkpointing                   |
+| Custom execution-event framework | MAF workflow events                 |
+| Custom model/tool loop           | Restricted MAF harness capabilities |
+| External resource connectivity   | Generic LiteLLM clients             |
+| Resource discovery               | Lightweight custom registry service |
+| Observability                    | MAF OpenTelemetry + Langfuse        |
+| Cost accounting                  | LiteLLM and Langfuse usage metadata |
+
+We still need to implement our gateway discovery service, protocol connectivity, policy validation and API compatibility layer. MAF does not automatically provide those for your particular enterprise LiteLLM deployment.
+
+# **10. Revised project structure**
+
+Even with the addition of workflow orchestration and PostgreSQL, we should keep the project small.
+
+&#x20;**enterprise-agent-orchestrator/**
+
+app/
+
+main.py
+
+FastAPI hosting
+
+config.py
+
+Settings
+
+harness.py
+
+Restricted MAF Harness Agent
+
+workflow\.py
+
+WorkflowBuilder and edges
+
+registry.py
+
+Dynamic gateway discovery
+
+gateway.py
+
+LiteLLM client
+
+schemas.py
+
+Typed workflow messages
+
+executors/
+
+entry.py
+
+routing.py
+
+validation.py
+
+mcp.py
+
+a2a.py
+
+chat.py
+
+response.py
+
+storage/
+
+database.py
+
+sessions.py
+
+checkpoints.py
+
+Optional durable adapter
+
+telemetry.py
+
+Langfuse and OTel
+
+ui/
+
+chainlit_app.py
+
+infra/
+
+compose.yaml
+
+litellm_config.yaml
+
+scripts/
+
+bootstrap.py
+
+tests/
+
+.env.example
+
+pyproject.toml
+
+AGENTS.md
+
+README.md
+
+# **11. Important security finding during my research**
+
+**Microsoft Agent Framework package security advisory**
+
+On November 17, 2026, unauthorized malicious versions of the Python `agent-framework` package were uploaded to PyPI.
+
+The affected versions are:
+
+- `agent-framework==1.26.1`
+- `agent-framework==1.26.2`
+
+Microsoft's recent official update recommends pinning to `agent-framework==1.26.0`, or the exact necessary subpackages, until further guidance is issued.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://devblogs.microsoft.com\&sz=32)
+
+Microsoft Agent Framework+1
+
+
+
+Given that you are developing with corporate LiteLLM credentials, this is particularly important.
+
+Do not instruct Codex to blindly install or upgrade to the latest MAF package.
+
+If either affected version was previously installed, involve your organization's security team, rebuild the affected environment and rotate potentially exposed credentials.
+
+[Microsoft's official repository and security update](https://devblogs.microsoft.com/agent-framework/microsoft-agent-framework-repository-update/?utm_source=chatgpt.com)
+
+# **12. Revised architectural prompt for Codex**
+
+I would now replace our previous V1 orchestration specification with the following. This version emphasizes native MAF capabilities while keeping the implementation small.
+
+# Enterprise Agent Orchestration Platform
+
+## V1 — Microsoft Agent Framework Harness and Workflow Architecture
+
+### 1. Role and objective
+
+Act as a senior Python engineer and enterprise AI architect with expertise in Microsoft Agent Framework, agent harnesses, workflow orchestration, LiteLLM, Langfuse and PostgreSQL.
+
+Build a simple, runnable enterprise orchestration proof of concept.
+
+Use Microsoft Agent Framework as the actual orchestration runtime, not merely as a wrapper around an LLM call.
+
+Prefer native framework capabilities over custom implementations.
+
+Keep V1 exceptionally simple. Do not introduce unnecessary services, abstraction layers or production-scale infrastructure.
+
+Inspect the existing workspace and preserve useful implementation work.
+
+### 2. Mandatory technology stack
+
+- Python: compatible stable version.
+- Microsoft Agent Framework.
+- FastAPI.
+- LiteLLM Gateway.
+- Langfuse.
+- OpenTelemetry.
+- Chainlit.
+- PostgreSQL.
+- Pydantic.
+- HTTPX.
+- OpenAI Python SDK.
+- Official MCP and A2A SDKs where necessary.
+- Docker Compose.
+- Ollama for local inference.
+- uv for package management.
+- pytest.
+
+IMPORTANT SECURITY REQUIREMENT:
+
+Microsoft disclosed unauthorized malicious agent-framework releases 1.26.1 and 1.26.2 on November 17, 2026.
+
+Do not install these versions.
+
+Review Microsoft's current security guidance before installing dependencies.
+
+The documented recommendation at the time of this specification is to pin agent-framework==1.26.0 or the exact necessary verified subpackages until further guidance.
+
+Verify compatibility of the pinned release with the required harness and workflow APIs.
+
+Do not execute potentially compromised environments with corporate credentials.
+
+### 3. Confirmed enterprise gateway inventory
+
+The user has verified the following accessible LiteLLM resources:
+
+- Models: 1.
+- Visible reasoning model: gpt5.6luna.
+- A2A agents: 1.
+- Readable Agent Cards: 1.
+- MCP servers: 7.
+- Total MCP tools: 19.
+- Gateway OpenAPI specification: exposed.
+
+Do not hardcode these counts or invent resource identifiers.
+
+Use them as expected discovery results.
+
+The three priority demonstration integrations are:
+
+1. Existing Microsoft Foundry A2A agent.
+2. Sinequa MCP Global Search tool.
+3. Existing MAI / LibreChat agent registered as a model.
+
+The MAI model alias is not yet confirmed in the visible model inventory. Investigate it, but do not block other implementation work.
+
+### 4. Architectural principle
+
+The orchestrator itself must be consumable as a model registered inside LiteLLM.
+
+LiteLLM is both the ingress and egress AI gateway.
+
+The architecture is:
+
+```
+Chainlit / External Clients
+            |
+            v
+LiteLLM Virtual Model
+enterprise-orchestrator
+            |
+            v
+FastAPI Hosting Layer
+            |
+            v
+Microsoft Agent Framework Workflow
+            |
+            +-- Enterprise Harness Agent
+            +-- Dynamic Resource Registry
+            +-- Executors
+            +-- Conditional Edges
+            +-- Workflow State
+            +-- Workflow Events
+            |
+            v
+Same LiteLLM Gateway
+            |
+            +-- Reasoning Models
+            +-- MCP Tools
+            +-- A2A Agents
+            +-- Agent-as-a-Model
+
+PostgreSQL:
+Sessions, conversation history,
+execution records and optional checkpoints.
+
+Langfuse:
+Discovery, routing, executor traces,
+invocations, usage and costs.
+```
+
+All AI invocations must pass through LiteLLM.
+
+The orchestrator must not directly invoke external Foundry, Sinequa, LibreChat, Dataiku, Azure OpenAI or Ollama inference endpoints.
+
+Infrastructure provisioning, database connectivity and telemetry export are permitted exceptions.
+
+### 5. Enterprise Harness Agent
+
+Investigate and use Microsoft Agent Framework's native Python harness factory:
+
+```
+from agent_framework import create_harness_agent
+```
+
+Use the actual API supported by the pinned package version.
+
+Create a central Enterprise Harness Agent responsible for:
+
+- Understanding user intent.
+- Considering conversation context.
+- Evaluating available resource descriptions.
+- Selecting an appropriate downstream resource.
+- Preparing validated structured routing decisions.
+- Determining whether clarification is required.
+
+Configure its chat client to use LiteLLM.
+
+Enterprise reasoning alias: gpt5.6luna.
+
+Local reasoning alias: configurable Ollama model registered in LiteLLM.
+
+Use native harness capabilities where appropriate:
+
+- Agent sessions.
+- Context management.
+- Conversation history.
+- Context compaction when needed.
+- OpenTelemetry instrumentation.
+
+Restrict unnecessary harness capabilities.
+
+Disable or do not enable:
+
+- Built-in hosted web search.
+- File access.
+- File-based memory.
+- Shell execution.
+- Background agents.
+- Autonomous looping.
+- Unnecessary planning and todo tools.
+
+Use only verified configuration parameters from the actual installed framework version.
+
+Do not allow automatic harness tool execution to bypass the workflow's deterministic validation or LiteLLM Gateway.
+
+In V1, the harness should produce a routing decision, not independently execute arbitrary enterprise tools.
+
+If the built-in harness introduces unnecessary behavior or is incompatible with reliable structured routing, use the ordinary MAF Agent with the required individual harness capabilities. Document this compatibility decision explicitly.
+
+### 6. Native MAF workflow orchestration
+
+Use Microsoft Agent Framework's native executor-based workflow APIs.
+
+Prefer:
+
+- WorkflowBuilder.
+- Executor.
+- Typed handlers.
+- WorkflowContext.
+- Edges.
+- Conditional edges.
+- Workflow events.
+- Native checkpointing.
+
+Verify the exact supported imports, signatures and execution methods.
+
+Do not implement a separate orchestration runtime or custom graph engine.
+
+Build the workflow using the following logical graph:
+
+```
+EntryExecutor
+      |
+      v
+RoutingExecutor
+      |
+      v
+ValidationExecutor
+      |
+      +------ MCPExecutor ------+
+      |                         |
+      +------ A2AExecutor ------+
+      |                         |
+      +------ ChatExecutor -----+
+      |                         |
+      +------ Clarification ----+
+                                |
+                                v
+                         ResponseExecutor
+                                |
+                                v
+                          Workflow Output
+```
+
+Use mutually exclusive conditional edges so only the appropriate branch executes.
+
+Provide an explicit no-match and invalid-route outcome.
+
+Use the framework's supported workflow output mechanism.
+
+Keep the graph single-resource and non-autonomous in V1.
+
+### 7. Executors
+
+Implement a small set of executors.
+
+EntryExecutor:
+
+- Receive the normalized request.
+- Resolve the conversation session.
+- Load relevant conversation history.
+- Capture the current registry snapshot.
+- Initialize execution metadata.
+
+RoutingExecutor:
+
+- Invoke the Enterprise Harness Agent.
+- Supply eligible discovered resource descriptions.
+- Obtain a structured routing decision.
+
+ValidationExecutor:
+
+- Validate the resource identifier.
+- Confirm that the resource is eligible.
+- Validate MCP arguments against the discovered schema.
+- Prevent self-invocation.
+- Determine the correct workflow branch.
+
+MCPExecutor:
+
+- Invoke the selected MCP tool through LiteLLM.
+- Preserve returned source references.
+
+A2AExecutor:
+
+- Invoke the selected A2A agent through LiteLLM.
+- Handle message or task responses.
+- Use bounded polling when required.
+
+ChatExecutor:
+
+- Invoke an approved reasoning model or agent-model alias through LiteLLM.
+- Support MAI / LibreChat when its actual alias is confirmed.
+
+ResponseExecutor:
+
+- Normalize the downstream response.
+- Preserve citations and artifacts.
+- Optionally synthesize the result using the same reasoning model through LiteLLM.
+- Return the final workflow output.
+
+Clarification and no-match outcomes may be handled directly by the response executor.
+
+Avoid unnecessary executor classes when a simple deterministic operation is sufficient.
+
+### 8. Dynamic gateway registry
+
+At startup, discover resources accessible to the actual LiteLLM execution key.
+
+Discover:
+
+- Models.
+- Model metadata where permitted.
+- A2A agents.
+- Agent Cards and skills.
+- MCP servers.
+- MCP tools.
+- MCP input schemas.
+
+Use the enterprise gateway's exposed OpenAPI specification to identify and verify supported API endpoints.
+
+Do not guess gateway paths.
+
+Maintain a simple in-memory registry.
+
+Each resource should contain:
+
+- Stable resource ID.
+- Name.
+- Description.
+- Protocol.
+- Resource type.
+- Gateway identifier.
+- Capabilities.
+- Input schema.
+- Routing eligibility.
+- Availability.
+
+Use Agent Card skills and MCP tool descriptions as semantic metadata.
+
+For model aliases that lack meaningful descriptions, support small optional metadata overrides.
+
+Overrides must not grant access to undiscovered or unauthorized resources.
+
+Exclude the public orchestrator alias, unsupported resources and unsafe tools from eligible routing candidates.
+
+Provide startup discovery and authenticated manual registry refresh.
+
+Do not introduce vector databases or persistent registry storage.
+
+### 9. Routing decision
+
+Use a Pydantic structured routing decision.
+
+Example:
+
+```
+{
+  "intent": "enterprise_search",
+  "action": "invoke",
+  "resource_id": "actual-discovered-resource-id",
+  "arguments": {},
+  "reason": "The request requires enterprise knowledge retrieval."
+}
+```
+
+The model may choose only from eligible resource identifiers.
+
+Use actual discovered tool schemas.
+
+Do not allow generated arbitrary URLs or model aliases.
+
+The brief reason should explain the business routing decision without exposing private chain-of-thought.
+
+The validation executor must make the final deterministic policy decision.
+
+### 10. Memory, conversation history and sessions
+
+Use Microsoft Agent Framework AgentSession capabilities.
+
+Support conversation continuity across multiple requests.
+
+Use PostgreSQL to persist application sessions and conversation history.
+
+Use the framework's verified session serialization and restoration APIs.
+
+Do not assume that serializing an agent session automatically includes every external context-provider dependency.
+
+Where necessary, implement a small compatible history provider or session repository.
+
+Use one authoritative history source per conversation.
+
+For native /chat:
+
+- Accept or create a session ID.
+- Load server-side session history when appropriate.
+- Save user and final assistant messages.
+- Persist required agent-session state.
+
+For OpenAI-compatible Chat Completions:
+
+- Treat client-provided messages as authoritative by default.
+- Do not append duplicate stored conversation history.
+- Only enable server-side session continuation through an explicit documented mechanism.
+
+Keep user-visible conversation history separate from internal routing decisions and intermediate model messages.
+
+Use separate session scopes for internal reasoning where necessary.
+
+Enforce basic session ownership.
+
+Do not trust arbitrary client-supplied user identifiers as authenticated identities.
+
+Do not implement semantic long-term memory or vector retrieval in V1.
+
+### 11. Workflow state and checkpointing
+
+Leverage native MAF workflow checkpointing.
+
+Start with InMemoryCheckpointStorage for V1.
+
+Persist basic workflow execution status, selected resource, trace identifiers and timestamps in PostgreSQL.
+
+If durable checkpoint storage is needed, implement a small PostgreSQL-backed CheckpointStorage adapter against the actual framework protocol.
+
+Do not assume PostgresCheckpointStorage is a built-in Microsoft Agent Framework class.
+
+Use supported, safe serialization of framework checkpoint state.
+
+Avoid storing credentials and unnecessary sensitive content.
+
+Maintain stable workflow and executor identifiers where checkpoint restoration requires them.
+
+For V1:
+
+- Prefer short-running workflows.
+- Do not implement automatic replay of uncertain downstream operations.
+- Do not assume checkpointing provides exactly-once execution.
+- Keep external tool actions read-only.
+
+Test checkpoint restoration separately before claiming durable resume functionality.
+
+### 12. PostgreSQL
+
+Use PostgreSQL for application persistence.
+
+Keep the schema minimal:
+
+sessions:
+
+- session_id
+- principal_id
+- agent_state
+- created_at
+- updated_at
+
+messages:
+
+- message_id
+- session_id
+- role
+- content
+- created_at
+
+executions:
+
+- execution_id
+- session_id
+- trace_id
+- selected_resource
+- intent
+- status
+- duration_ms
+- created_at
+
+execution_events:
+
+- event_id
+- execution_id
+- executor_name
+- event_type
+- sanitized_metadata
+- created_at
+
+Optional checkpoints table:
+
+- checkpoint_id
+- execution_id
+- workflow_version
+- checkpoint_payload
+- created_at
+
+Use JSONB where appropriate.
+
+Use a straightforward asynchronous database driver and simple schema migrations.
+
+Do not introduce a complex repository framework.
+
+Allow connection to an existing PostgreSQL deployment or provision one using Docker Compose when no database URL is supplied.
+
+If reusing a local PostgreSQL server associated with LiteLLM or Langfuse, create a separate application database and database user.
+
+Never modify their internal database tables.
+
+### 13. Workflow events
+
+Use native Microsoft Agent Framework workflow events.
+
+Consume actual events generated during execution.
+
+Use events for:
+
+- Chainlit progress display.
+- Langfuse observations.
+- Selected execution metadata persistence.
+- Final workflow output.
+
+Show meaningful events such as:
+
+- Entry executor started.
+- Session loaded.
+- Routing executor completed.
+- Resource selected.
+- Validation completed.
+- MCP/A2A/Chat executor invoked.
+- Response normalized.
+- Workflow completed.
+
+Do not expose raw model reasoning or sensitive internal content.
+
+Do not implement a separate event broker.
+
+A simple asynchronous event consumer is sufficient.
+
+For standard OpenAI-compatible streaming, send only compatible assistant content chunks.
+
+Expose richer workflow events through a simple authenticated diagnostic mechanism where required.
+
+### 14. API hosting and virtual model registration
+
+Use FastAPI as a thin hosting layer.
+
+Expose:
+
+```
+POST /chat
+POST /v1/chat/completions
+GET /v1/models
+GET /health
+GET /registry
+POST /registry/refresh
+```
+
+Both chat endpoints must invoke the same MAF workflow.
+
+The native /chat endpoint should support session IDs and return execution metadata.
+
+The OpenAI-compatible endpoint should support standard text chat completion requests and responses.
+
+Support compatible SSE streaming where straightforward.
+
+Use a public LiteLLM model alias:
+
+```
+enterprise-orchestrator
+```
+
+Register the FastAPI OpenAI-compatible endpoint as a model inside local LiteLLM.
+
+Provide enterprise registration instructions where administrator access is unavailable.
+
+Prevent recursive invocation.
+
+The public orchestration model and internal reasoning model must be different aliases.
+
+Use a restricted egress key where supported.
+
+Enforce request deadlines and bounded invocation counts.
+
+### 15. Infrastructure modes
+
+Support independently configurable LiteLLM and Langfuse infrastructure.
+
+If the LiteLLM endpoint is provided:
+
+- Use the existing gateway.
+- Discover actual resources.
+- Do not provision local LiteLLM or Ollama.
+
+If the LiteLLM endpoint is not provided:
+
+- Start local LiteLLM using Docker Compose.
+- Reuse or start local Ollama.
+- Register the local reasoning model.
+- Register the orchestration virtual model.
+- Register available real MCP, A2A and agent-model resources where configured.
+
+If the Langfuse endpoint is provided, connect to it.
+
+Otherwise, provision the official supported local Langfuse Docker Compose infrastructure.
+
+If a PostgreSQL database URL is provided, use it.
+
+Otherwise, provision a local PostgreSQL application database.
+
+Use one simple bootstrap script to prepare the required infrastructure.
+
+Do not automatically fall back to local infrastructure when a configured remote endpoint fails.
+
+Keep local and enterprise execution behavior identical apart from infrastructure and resource configuration.
+
+### 16. Chainlit frontend
+
+Use Chainlit as the frontend and for walkthroughs of the working system.
+
+Do not place orchestration logic in Chainlit.
+
+Support:
+
+- Chat conversation.
+- Conversation session continuity.
+- Gateway discovery counts.
+- Selected resource.
+- Invocation protocol.
+- Actual workflow execution steps.
+- Brief routing justification.
+- Execution duration.
+- Langfuse trace identifier or link.
+- Actual available token usage and cost.
+
+Primary ingress:
+
+Chainlit -> LiteLLM virtual model -> FastAPI -> MAF Workflow.
+
+Interim ingress when enterprise virtual model registration is unavailable:
+
+Chainlit -> authenticated native /chat -> MAF Workflow.
+
+Clearly identify the active ingress mode.
+
+All downstream AI calls must continue through LiteLLM.
+
+Do not fabricate successful workflow steps.
+
+### 17. Langfuse and OpenTelemetry
+
+Use native MAF observability where available.
+
+Instrument the gateway and application using supported Langfuse and OpenTelemetry mechanisms.
+
+Capture:
+
+- Gateway discovery.
+- Registry loading.
+- Workflow execution.
+- Executor execution.
+- Harness routing.
+- Downstream invocation.
+- Response normalization.
+- Errors.
+- Latency.
+- Available token usage.
+- Available cost.
+
+Propagate trace context through nested LiteLLM requests where supported.
+
+Verify trace correlation rather than assuming it.
+
+Use metadata-only telemetry by default for confidential enterprise data.
+
+Avoid duplicate observations from overlapping automatic and manual instrumentation.
+
+Do not create an elaborate custom tracing framework.
+
+### 18. Cost tracking
+
+Use LiteLLM-reported usage and spend data where available.
+
+Use Langfuse to present execution-level observations.
+
+Distinguish:
+
+- Harness routing generation.
+- Downstream model or agent execution.
+- MCP and A2A operations.
+- Optional response synthesis.
+
+Avoid double-counting the public orchestration model wrapper.
+
+For local Ollama, report measured usage and zero external API charge where applicable.
+
+Represent hidden downstream costs as unknown.
+
+Do not fabricate token counts or costs.
+
+Do not implement a separate billing service.
+
+### 19. Suggested project structure
+
+```
+enterprise-agent-orchestrator/
+├── app/
+│   ├── main.py
+│   ├── config.py
+│   ├── harness.py
+│   ├── workflow.py
+│   ├── registry.py
+│   ├── gateway.py
+│   ├── schemas.py
+│   ├── executors/
+│   │   ├── entry.py
+│   │   ├── routing.py
+│   │   ├── validation.py
+│   │   ├── mcp.py
+│   │   ├── a2a.py
+│   │   ├── chat.py
+│   │   └── response.py
+│   ├── storage/
+│   │   ├── database.py
+│   │   ├── sessions.py
+│   │   └── checkpoints.py
+│   └── telemetry.py
+├── ui/
+│   └── chainlit_app.py
+├── infra/
+│   ├── compose.yaml
+│   └── litellm_config.yaml
+├── scripts/
+│   └── bootstrap.py
+├── tests/
+├── .env.example
+├── pyproject.toml
+├── uv.lock
+├── AGENTS.md
+└── README.md
+```
+
+Consolidate small files where appropriate.
+
+Do not create empty modules purely to match this structure.
+
+### 20. Implementation sequence
+
+Phase 1: Environment and dependency safety.
+
+- Inspect the current workspace.
+- Review MAF security guidance.
+- Verify package versions.
+- Validate LiteLLM connectivity.
+- Inspect gateway OpenAPI.
+
+Phase 2: Resource discovery.
+
+- Discover actual accessible models, MCP tools and A2A agents.
+- Load Agent Cards.
+- Build the in-memory registry.
+
+Phase 3: Gateway protocol verification.
+
+- Test Sinequa MCP.
+- Test Foundry A2A.
+- Test MAI agent-model when available.
+
+Phase 4: MAF workflow.
+
+- Implement the restricted Harness Agent.
+- Implement executors.
+- Implement conditional edges.
+- Implement structured routing and validation.
+- Verify workflow output and events.
+
+Phase 5: API exposure.
+
+- Implement /chat.
+- Implement OpenAI-compatible Chat Completions.
+- Register the local orchestration virtual model.
+- Verify the complete gateway round trip.
+
+Phase 6: State and memory.
+
+- Implement PostgreSQL sessions.
+- Persist conversation history.
+- Persist execution metadata.
+- Enable native in-memory checkpoints.
+- Add durable PostgreSQL checkpoint storage only if required and compatible.
+
+Phase 7: Observability.
+
+- Configure Langfuse.
+- Verify workflow traces.
+- Verify usage and cost data.
+
+Phase 8: Chainlit.
+
+- Connect to the orchestration API.
+- Display actual workflow steps and resource selection.
+
+Phase 9: Local infrastructure fallback.
+
+- Verify local LiteLLM, Ollama, Langfuse and PostgreSQL.
+- Verify configured real protocol endpoints when available.
+
+If enterprise access is unavailable initially, perform the milestones possible using local infrastructure and report unavailable integrations as blocked.
+
+### 21. Acceptance criteria
+
+The V1 implementation must demonstrate:
+
+- Runtime gateway discovery.
+- In-memory resource registry.
+- Microsoft Agent Framework-based reasoning.
+- Native executor-based MAF workflow.
+- Conditional workflow routing.
+- Actual workflow events.
+- Gateway-only MCP, A2A and chat invocation.
+- Conversation session continuity.
+- PostgreSQL application persistence.
+- Native workflow checkpointing.
+- Native /chat endpoint.
+- OpenAI-compatible model endpoint.
+- LiteLLM virtual model registration where authorized.
+- Chainlit chat interface.
+- Langfuse traces.
+- Actual available usage and cost information.
+- Local and enterprise infrastructure modes.
+
+Clearly distinguish implemented, tested, enterprise-verified and blocked functionality.
+
+### 22. Out of scope
+
+Do not implement:
+
+- Vector databases or pgvector.
+- Complex autonomous multi-agent workflows.
+- Custom workflow engines.
+- Event brokers.
+- Kubernetes.
+- Enterprise-wide identity federation.
+- Extensive administration dashboards.
+- Custom billing systems.
+- Full Copilot Studio integration.
+- Unnecessary provider-specific connectors.
+- Agentic shell or filesystem operations.
+
+### 23. Documentation to verify
+
+Use current official documentation and the actual installed package APIs.
+
+Microsoft Agent Framework:
+
+[https://learn.microsoft.com/en-us/agent-framework/](https://learn.microsoft.com/en-us/agent-framework/)
+
+Agent Harness:
+
+[https://learn.microsoft.com/agent-framework/agents/harness](https://learn.microsoft.com/agent-framework/agents/harness)
+
+Workflow concepts:
+
+[https://learn.microsoft.com/agent-framework/concepts/workflows/](https://learn.microsoft.com/agent-framework/concepts/workflows/)
+
+Workflow checkpoints:
+
+[https://learn.microsoft.com/en-us/agent-framework/workflows/checkpoints](https://learn.microsoft.com/en-us/agent-framework/workflows/checkpoints)
+
+Agent session storage:
+
+[https://learn.microsoft.com/agent-framework/concepts/agents/conversations/storage](https://learn.microsoft.com/agent-framework/concepts/agents/conversations/storage)
+
+Self-hosting:
+
+[https://learn.microsoft.com/en-us/agent-framework/hosting/self-hosting](https://learn.microsoft.com/en-us/agent-framework/hosting/self-hosting)
+
+Microsoft security update:
+
+[https://devblogs.microsoft.com/agent-framework/microsoft-agent-framework-repository-update/](https://devblogs.microsoft.com/agent-framework/microsoft-agent-framework-repository-update/)
+
+LiteLLM:
+
+[https://docs.litellm.ai/](https://docs.litellm.ai/)
+
+Langfuse:
+
+[https://langfuse.com/docs](https://langfuse.com/docs)
+
+Chainlit:
+
+[https://docs.chainlit.io/](https://docs.chainlit.io/)
+
+Do not invent framework classes, methods or configuration parameters.
+
+### 24. Final instruction
+
+Begin implementation immediately.
+
+Build the smallest functional native MAF workflow first.
+
+Use native Microsoft Agent Framework capabilities wherever they genuinely simplify the implementation.
+
+Do not use a harness merely for architectural terminology. Verify that its enabled capabilities provide actual value.
+
+Keep gateway discovery, routing, validation, protocol invocation and workflow state straightforward.
+
+Report actual test results, compatibility limitations and engineering decisions.
+
+The final objective is a simple Enterprise Harness Orchestrator that uses Microsoft Agent Framework workflows to intelligently invoke dynamically discovered LiteLLM resources, maintains conversation and execution state, exposes itself as a virtual model, and provides observability through Langfuse.
+
+# **13. Final architectural recommendation**
+
+I think this is a better direction than our previous version.
+
+The project can now be described in terms of six clearly defined layers.
+
+Hosting
+
+FastAPI + LiteLLM Virtual Model
+
+Intelligence
+
+MAF Harness Agent
+
+Orchestration
+
+MAF Workflows, Executors and Edges
+
+Connectivity
+
+LiteLLM Models, MCP and A2A
+
+Persistence
+
+AgentSession, PostgreSQL and Checkpoints
+
+Observability
+
+MAF Events, OpenTelemetry and Langfuse
+
+## **Decisions and limitations**
+
+| Component                      | Decision                                                           |
+| ------------------------------ | ------------------------------------------------------------------ |
+| Harness Agent                  | Adopt a restricted configuration, subject to compatibility testing |
+| Workflow engine                | Native MAF executor-based workflows                                |
+| Conditional routing            | Native MAF edges                                                   |
+| Conversation persistence       | PostgreSQL                                                         |
+| Registry                       | In-memory                                                          |
+| Workflow checkpoints           | Native in-memory initially                                         |
+| Durable PostgreSQL checkpoints | Custom adapter, if required                                        |
+| Workflow events                | Native MAF events                                                  |
+| Frontend                       | Chainlit                                                           |
+| Reasoning                      | `gpt5.6luna` via LiteLLM                                           |
+| Public model                   | `enterprise-orchestrator`                                          |
+
+I have researched these MAF capabilities against Microsoft's documentation but have not executed them against your installed packages or enterprise gateway. The harness's structured-output compatibility, exact executor APIs, session serialization and gateway trace propagation require local verification.
+
+The decision to defer durable PostgreSQL checkpoints, restrict autonomous harness features and retain single-resource execution is deliberate: it preserves your requirement for a simple V1.
+
+**Use the Harness for intelligence, Workflows for control, LiteLLM for governance, PostgreSQL for state, and Langfuse for visibility.**
+
+That should be the foundation of the project.
+
+## Implementation update: request context and connector calls
+
+The current V1 implementation uses one MAF workflow per turn. Request data now
+travels through typed workflow messages (`TurnContext` and `RoutedTurn`) rather
+than mutable closure variables. The context carries the original query, prior
+messages, discovered resources, and the validated routing decision into the
+selected invocation executor. This follows the entry → routing → validation →
+conditional execution shape above and avoids relying on an implicit “current
+query” during concurrent requests.
+
+The harness remains a router and is not given gateway tools. MCP, A2A, and model
+invocation continue through the connector after validation. Gateway HTTP and MCP
+tool errors now preserve a bounded server-provided message when available, to
+make failed calls diagnosable without including the submitted request body.
+
+LiteLLM's documented MCP REST call accepts `server_id`, `name`, and `arguments`;
+the current connector uses the unprefixed tool name with its server ID, which is
+one of the documented forms. If a live MCP call still fails, capture the HTTP
+status and sanitized response detail, then compare it with the gateway's
+discovered tool/server identifiers. The exact deployed gateway version and
+OpenAPI contract remain the source of truth for that environment.
