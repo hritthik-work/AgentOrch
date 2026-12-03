@@ -1,0 +1,47 @@
+# Operations and troubleshooting
+
+## Configuration
+
+Copy `.env.example` to `.env` and fill in values. Never commit credentials.
+
+| Setting | Used for |
+| --- | --- |
+| `LITELLM_ENDPOINT` | Gateway root; a trailing `/v1` is accepted and removed. |
+| `LITELLM_API_KEY` | Bearer credential used for gateway discovery and calls. |
+| `ROUTING_MODEL` | Exact discovered model ID for the harness; code default is `gpt5.6luna`. The gateway model must support JSON-object responses. |
+| `DATABASE_URL` | PostgreSQL URL for the backend and Chainlit persistence. |
+| `CHAINLIT_USERNAME` | Local UI account, default `local`. |
+| `CHAINLIT_PASSWORD` | Nonempty local UI password. |
+| `CHAINLIT_AUTH_SECRET` | Chainlit token-signing secret. Generate with `chainlit create-secret`. |
+| `READ_ONLY_MCP_TOOLS` | Optional comma-separated exact `server_id/tool_name` entries, after verifying they are read-only. |
+| `LANGFUSE_CAPTURE_CONTENT` | Defaults to `true`; controls explicit input/output content and Agent Framework sensitive-data capture. |
+| `LANGFUSE_ENDPOINT`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional tracing; all three must be set to initialize Langfuse. |
+
+The local `.env` may contain values that differ from `.env.example`; do not copy secrets into documentation or logs. The configured routing model must match the gateway inventory exactly. The public `enterprise-orchestrator` alias must not be the routing model.
+
+## Startup and checks
+
+With Python 3.12 or 3.13 and a dedicated PostgreSQL database, install with `python -m pip install -e '.[dev]'`, configure `.env`, and run `python run.py`. The launcher starts the API, waits for `/health`, then starts Chainlit. The API initializes the database schema; its initial registry discovery logs a warning on failure and retries on subsequent turns. It does not automatically start PostgreSQL, LiteLLM, Ollama or Langfuse.
+
+- UI: `http://127.0.0.1:8501`
+- API documentation: `http://127.0.0.1:8000/docs`
+- `curl http://127.0.0.1:8000/health`
+- `curl http://127.0.0.1:8000/registry`
+- `curl http://127.0.0.1:8000/discovery`
+- `python -m pytest -q`: unit and mock-based integration coverage. `TEST_DATABASE_URL` enables the separate test that writes to a disposable PostgreSQL database and exercises a local test gateway; omit it to skip that test.
+
+Check the returned warnings, selected resource, answer and references in a real environment. Look up the trace ID in Langfuse when tracing is configured. Mock tests do not verify live gateway API compatibility, database permissions, actual billing or remote trace correlation.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Login fails | Set a nonempty `CHAINLIT_PASSWORD`, the correct username, and `CHAINLIT_AUTH_SECRET`; restart Chainlit. |
+| Sidebar missing or empty | Confirm login and PostgreSQL connectivity, that the API created Chainlit tables, and that the conversation was created after the Chainlit data layer was enabled. Earlier backend sessions are not automatically imported into the sidebar. |
+| `Routing model unavailable` | Compare `ROUTING_MODEL` exactly to `/discovery/models`; check the gateway key and supported chat endpoint. |
+| Tool visible in `/discovery` but absent from `/registry` | Check its schema, server ID, read-only annotation, destructive hint and allowlist; also check discovery warnings. |
+| Agent visible but unavailable | Check the Agent Card version, card retrieval and advertised gateway operations. Current A2A support is 0.2/0.3, not 1.0. |
+| Registry appears stale | `/registry` reports the last published snapshot and does not trigger refresh. A turn attempts refresh; failures or partial category warnings are shown in progress. |
+| Clarification instead of a tool call | Inspect eligible descriptions and schemas, user context, and workflow progress. The harness makes a probabilistic selection; it is not guaranteed to choose a particular tool. |
+| No Langfuse trace | Check all three settings and the configured endpoint. Tracing failures do not intentionally stop chat. |
+| Stream ends without completion | Check API and gateway logs, timeouts and downstream errors. Partial text may have appeared even though the turn was not committed. |

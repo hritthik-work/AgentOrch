@@ -147,3 +147,35 @@ def test_task_polling_is_bounded(monkeypatch):
     with pytest.raises(GatewayError):
         asyncio.run(run())
     assert calls == ["message/send"] + ["tasks/get"] * 20
+
+
+def test_discovery_keeps_valid_tools_and_requires_explicit_approval():
+    paths = {
+        "/v1/models": {"get": {}},
+        "/v1/chat/completions": {"post": {}},
+        "/mcp-rest/tools/list": {"get": {}},
+        "/mcp-rest/tools/call": {"post": {}},
+    }
+    tool = {
+        "name": "azure_bing_search",
+        "mcp_info": {"server_id": "bing"},
+        "annotations": None,
+        "inputSchema": {"type": "object"},
+    }
+
+    def transport(req):
+        return httpx.Response(200, json={
+            "/openapi.json": {"paths": paths},
+            "/v1/models": {"data": [{"id": "router"}]},
+            "/mcp-rest/tools/list": {"tools": [{"name": "broken"}, tool]},
+        }[req.url.path])
+
+    async def run(approved):
+        async with httpx.AsyncClient(base_url="https://gateway", transport=httpx.MockTransport(transport)) as http:
+            return await Gateway(http, approved).discover()
+
+    resources, warnings = asyncio.run(run([]))
+    assert "mcp:bing/azure_bing_search" not in resources
+    assert any("without server ID" in warning for warning in warnings)
+    resources, _ = asyncio.run(run(["bing/azure_bing_search"]))
+    assert "mcp:bing/azure_bing_search" in resources

@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
-from .telemetry import observation
+from .connectors.langfuse import content, observation, report
 from .workflow import build
 
 router = APIRouter()
@@ -32,6 +32,19 @@ CATALOG = {
         ("name", "description", "inputSchema", "annotations"),
     ),
 }
+
+
+@router.get("/registry", tags=["Gateway discovery"])
+async def registry_snapshot(request: Request):
+    """Inspect the latest eligible registry snapshot without triggering refresh."""
+    registry = getattr(request.app.state.gateway, "registry", None)
+    if registry is None:
+        raise HTTPException(503, "Registry unavailable")
+    snapshot = registry.snapshot
+    return {
+        "resources": [resource.candidate() for resource in snapshot.resources.values()],
+        "warnings": list(snapshot.warnings),
+    }
 
 
 async def inventory(request, categories):
@@ -159,17 +172,28 @@ async def completions(body: Completion, request: Request):
         history = [m.model_dump() for m in body.messages[:-1]]
         refs = []
         answered = False
+        answer = []
         async with asyncio.timeout(120):
-            with observation(state.trace, "chat.completions") as root:
+            with observation(
+                state.trace,
+                "chat.completions",
+                input=content({"messages": [m.model_dump() for m in body.messages]}),
+            ) as root:
                 run = build(state.gateway, state.router, state.model, history, root)
                 async for event in run(body.messages[-1].content):
                     if event["type"] == "delta" and event["value"]:
                         answered = True
+                        answer.append(event["value"])
                         yield event["value"]
                     elif event["type"] == "references":
                         refs.extend(r for r in event["value"] if r not in refs)
                 if not answered:
                     raise ValueError("Empty response")
+                if root:
+                    report(
+                        root.update,
+                        output=content({"answer": "".join(answer), "references": refs}),
+                    )
                 if refs:
                     yield "\n\nReferences\n" + "\n".join(
                         "- "

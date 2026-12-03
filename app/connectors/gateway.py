@@ -30,6 +30,9 @@ class Resource:
     def candidate(self):
         return {
             "id": self.id,
+            "kind": self.kind,
+            "name": self.name,
+            "server_id": self.server or None,
             "description": self.description,
             "input_schema": self.schema,
         }
@@ -158,14 +161,26 @@ class Gateway:
                 if m["id"] != "enterprise-orchestrator"
             ]
 
+        warnings = []
+
         async def tools():
             endpoint = path("post", "/mcp-rest/tools/call")
             data = await self.request("GET", path("get", "/mcp-rest/tools/list"))
             found = []
             for t in data["tools"]:
-                server = t["mcp_info"]["server_id"]
-                name = t["name"]
+                if not isinstance(t, dict):
+                    warnings.append("Skipped malformed MCP tool record")
+                    continue
+                info = t.get("mcp_info") or {}
+                server = info.get("server_id") if isinstance(info, dict) else None
+                name = t.get("name")
+                if not isinstance(server, str) or not server or not isinstance(name, str) or not name:
+                    warnings.append("Skipped MCP tool without server ID or name")
+                    continue
                 hints = t.get("annotations") or {}
+                if not isinstance(hints, dict):
+                    warnings.append(f"Skipped MCP tool with invalid annotations: {server}/{name}")
+                    continue
                 if hints.get("destructiveHint") or not (
                     hints.get("readOnlyHint") is True
                     or f"{server}/{name}" in self.approved
@@ -183,8 +198,6 @@ class Gateway:
                         )
                     )
             return found
-
-        warnings = []
 
         async def agents():
             records = await self.request("GET", path("get", "/v1/agents"))

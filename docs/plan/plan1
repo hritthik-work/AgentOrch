@@ -1,10 +1,4 @@
-Yes. After going deeper into Microsoft Agent Framework's documentation, I think we should make **MAF a more fundamental part of the orchestration architecture**, rather than simply using it as an LLM-based intent classifier.
-
-Our previous architecture was essentially a custom Python orchestration engine with a Microsoft Agent Framework agent inside it. We can instead leverage the framework's native workflow engine, harness, executors, conditional edges, sessions, state management and workflow events.
-
-This would reduce the amount of custom orchestration infrastructure we need to maintain.
-
-However, there is an important distinction between a **Harness Agent** and a **Workflow** in MAF. I would use them together, rather than treating them as interchangeable.
+.
 
 # **1. Understanding the Microsoft Agent Framework Harness**
 

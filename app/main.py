@@ -12,19 +12,28 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
-from langfuse import Langfuse
+from langfuse import propagate_attributes
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import BaseModel, StringConstraints
 
 from .connectors.gateway import Gateway, GatewayError
 from .interfaces import router as interface_router
-from .telemetry import record_routing_cost, report
+from .connectors.langfuse import (
+    content,
+    create_client,
+    inject_trace_context,
+    observation,
+    record_routing_cost,
+    report,
+)
+from .orchestration.registry import ResourceRegistry
+from .storage.history import append_turn, load_session, messages as session_messages
 from .workflow import build, harness
 
 ROOT = Path(__file__).resolve().parents[1]
 log = logging.getLogger(__name__)
 
-``
+
 @asynccontextmanager
 async def lifespan(app):
     load_dotenv(ROOT / ".env")
@@ -36,8 +45,7 @@ async def lifespan(app):
         os.getenv(k)
         for k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_ENDPOINT")
     ):
-        app.state.trace = report(
-            Langfuse,
+        app.state.trace = create_client(
             public_key=os.environ["LANGFUSE_PUBLIC_KEY"],
             secret_key=os.environ["LANGFUSE_SECRET_KEY"],
             base_url=os.environ["LANGFUSE_ENDPOINT"],
@@ -50,6 +58,7 @@ async def lifespan(app):
             base_url=endpoint + "/",
             headers={"Authorization": "Bearer " + key},
             timeout=45,
+            event_hooks={"request": [inject_trace_context]},
         ) as http,
         AsyncOpenAI(
             api_key=key,
@@ -57,7 +66,11 @@ async def lifespan(app):
             max_retries=0,
             timeout=45,
             http_client=DefaultAsyncHttpxClient(
-                event_hooks={"response": [record_routing_cost]}, follow_redirects=False
+                event_hooks={
+                    "request": [inject_trace_context],
+                    "response": [record_routing_cost],
+                },
+                follow_redirects=False,
             ),
         ) as ai,
     ):
@@ -66,6 +79,11 @@ async def lifespan(app):
         app.state.gateway = Gateway(
             http, os.getenv("READ_ONLY_MCP_TOOLS", "").split(",")
         )
+        app.state.gateway.registry = ResourceRegistry(app.state.gateway)
+        try:
+            await app.state.gateway.registry.refresh()
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Initial gateway discovery failed (%s)", type(exc).__name__)
         app.state.router = harness(ai, app.state.model)
         try:
             yield
@@ -95,31 +113,13 @@ async def sessions():
     return [
         dict(row)
         for row in await app.state.db.fetch(
-            "SELECT * FROM orch_sessions ORDER BY created_at DESC"
+            "SELECT id,title,created_at FROM orch_sessions ORDER BY created_at DESC"
         )
     ]
 
 
 async def history(conn, sid):
-    if not await conn.fetchval("SELECT 1 FROM orch_sessions WHERE id=$1", sid):
-        raise HTTPException(404, "Unknown session")
-    rows = await conn.fetch(
-        "SELECT question,answer,refs FROM orch_turns WHERE session_id=$1 ORDER BY id",
-        sid,
-    )
-    messages = []
-    for row in rows:
-        messages.extend(
-            [
-                {"role": "user", "content": row["question"]},
-                {
-                    "role": "assistant",
-                    "content": row["answer"],
-                    "references": json.loads(row["refs"]),
-                },
-            ]
-        )
-    return messages
+    return await session_messages(await load_session(conn, sid))
 
 
 @app.get("/sessions/{sid}/messages")
@@ -151,63 +151,81 @@ async def chat(body: Chat):
     execution = uuid4()
 
     async def stream():
-        root = None
-        try:
-            if app.state.trace:
-                root = report(
-                    app.state.trace.start_observation,
-                    name="chat",
-                    metadata={"execution_id": str(execution), "session_id": str(sid)},
+        with (
+            propagate_attributes(
+                session_id=str(sid), metadata={"execution_id": str(execution)}
+            ),
+            observation(
+                app.state.trace,
+                "chat",
+                input=content({"message": body.message}),
+                metadata={"execution_id": str(execution)},
+            ) as root,
+        ):
+            answer, refs = [], []
+            try:
+                yield sse(
+                    {
+                        "type": "session",
+                        "session_id": str(sid),
+                        "execution_id": str(execution),
+                        "trace_id": root.trace_id if root else None,
+                    }
                 )
-            yield sse(
-                {
-                    "type": "session",
-                    "session_id": str(sid),
-                    "execution_id": str(execution),
-                    "trace_id": root.trace_id if root else None,
-                }
-            )
-            async with asyncio.timeout(120), db.acquire() as conn, conn.transaction():
-                await conn.fetchval(
-                    "SELECT id FROM orch_sessions WHERE id=$1 FOR UPDATE", sid
+                async with (
+                    asyncio.timeout(120),
+                    db.acquire() as conn,
+                    conn.transaction(),
+                ):
+                    await conn.fetchval(
+                        "SELECT id FROM orch_sessions WHERE id=$1 FOR UPDATE", sid
+                    )
+                    session = await load_session(conn, sid)
+                    prior = [
+                        {k: m[k] for k in ("role", "content")}
+                        for m in await session_messages(session)
+                    ]
+                    run = build(
+                        app.state.gateway,
+                        app.state.router,
+                        app.state.model,
+                        prior,
+                        root,
+                    )
+                    async for event in run(body.message):
+                        if event["type"] == "delta":
+                            answer.append(event["value"])
+                        if event["type"] == "references":
+                            refs.extend(r for r in event["value"] if r not in refs)
+                        yield sse(event)
+                    if not any(answer):
+                        raise GatewayError("Resource returned no answer")
+                    await append_turn(
+                        conn, sid, session, body.message, "".join(answer), refs
+                    )
+                if root:
+                    report(
+                        root.update,
+                        output=content({"answer": "".join(answer), "references": refs}),
+                    )
+                yield sse({"type": "complete"})
+            except Exception as exc:  # Terminate every failed SSE stream.
+                detail = (
+                    str(exc)
+                    if isinstance(exc, GatewayError)
+                    else f"Request failed ({type(exc).__name__})"
                 )
-                prior = [
-                    {k: m[k] for k in ("role", "content")}
-                    for m in await history(conn, sid)
-                ]
-                run = build(
-                    app.state.gateway, app.state.router, app.state.model, prior, root
-                )
-                answer, refs = [], []
-                async for event in run(body.message):
-                    if event["type"] == "delta":
-                        answer.append(event["value"])
-                    if event["type"] == "references":
-                        refs.extend(r for r in event["value"] if r not in refs)
-                    yield sse(event)
-                if not any(answer):
-                    raise GatewayError("Resource returned no answer")
-                await conn.execute(
-                    "INSERT INTO orch_turns(session_id,question,answer,refs) VALUES($1,$2,$3,$4::jsonb)",
-                    sid,
-                    body.message,
-                    "".join(answer),
-                    json.dumps(refs),
-                )
-            yield sse({"type": "complete"})
-        except Exception as exc:  # noqa: BLE001 - terminate every failed SSE stream
-            detail = (
-                str(exc)
-                if isinstance(exc, GatewayError)
-                else f"Request failed ({type(exc).__name__})"
-            )
-            log.warning("Execution %s failed: %s", execution, type(exc).__name__)
-            if root:
-                report(root.update, level="ERROR", status_message=detail)
-            yield sse({"type": "error", "detail": detail})
-        finally:
-            if root:
-                report(root.end)
+                log.warning("Execution %s failed: %s", execution, type(exc).__name__)
+                if root:
+                    report(
+                        root.update,
+                        level="ERROR",
+                        status_message=detail,
+                        output=content(
+                            {"partial_answer": "".join(answer), "references": refs}
+                        ),
+                    )
+                yield sse({"type": "error", "detail": detail})
 
     return StreamingResponse(
         stream(),

@@ -1,10 +1,17 @@
-"""Single-operator UI. History is owned by the local /chat service."""
+"""Single-operator Chainlit UI backed by the local chat service."""
 
 import json
+import os
+import secrets
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import chainlit as cl
 import httpx
+from dotenv import load_dotenv
+from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 API = "http://127.0.0.1:8000"
 
@@ -39,55 +46,35 @@ def format_refs(refs):
     )
 
 
-async def show_history(selected=None):
-    async with httpx.AsyncClient(base_url=API) as api:
-        response = await api.get("/sessions")
-        response.raise_for_status()
-        sessions = response.json()
-        elements = [cl.CustomElement(name="ChatHistory", props={"sessions": sessions})]
-        if selected:
-            response = await api.get(f"/sessions/{selected}/messages")
-            response.raise_for_status()
-            for message in response.json():
-                elements.append(
-                    cl.Text(
-                        name=message["role"].title(),
-                        display="side",
-                        content=f"**{message['role'].title()}**\n\n"
-                        + message["content"]
-                        + format_refs(message.get("references", [])),
-                    )
-                )
-    await cl.ElementSidebar.set_title("Chat history")
-    await cl.ElementSidebar.set_elements(elements)
+@cl.data_layer
+def data_layer():
+    database_url = os.environ["DATABASE_URL"]
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://") :]
+    return SQLAlchemyDataLayer(
+        conninfo=database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    )
 
 
-@cl.on_chat_start
-async def start():
-    try:
-        await show_history()
-    except httpx.HTTPError:
-        await cl.Message(
-            content="Unable to load saved conversations. Check the local API."
-        ).send()
+@cl.password_auth_callback
+def authenticate(username: str, password: str):
+    expected_user = os.getenv("CHAINLIT_USERNAME", "local")
+    expected_password = os.getenv("CHAINLIT_PASSWORD", "")
+    if (
+        expected_password
+        and secrets.compare_digest(username, expected_user)
+        and secrets.compare_digest(password, expected_password)
+    ):
+        return cl.User(identifier=expected_user)
+    return None
 
 
-@cl.action_callback("view_history")
-async def view_history(action):
-    if cl.user_session.get("sid"):
-        await show_history(action.payload["id"])
-        return
-    sid = action.payload["id"]
-    async with httpx.AsyncClient(base_url=API) as api:
-        response = await api.get(f"/sessions/{sid}/messages")
-        response.raise_for_status()
-    cl.user_session.set("sid", sid)
-    for message in response.json():
-        await cl.Message(
-            author=message["role"],
-            type=message["role"] + "_message",
-            content=message["content"] + format_refs(message.get("references", [])),
-        ).send()
+@cl.on_chat_resume
+async def resume(thread):
+    # The backend session is persisted in the Chainlit thread metadata.
+    sid = (thread.get("metadata") or {}).get("sid")
+    if sid:
+        cl.user_session.set("sid", sid)
 
 
 @cl.on_message
@@ -95,7 +82,6 @@ async def on_message(message):
     reply = cl.Message(content="")
     refs = []
     finished = False
-    completed = False
     async with cl.Step(name="Orchestrator", type="run") as steps:
         steps.output = ""
         try:
@@ -117,6 +103,10 @@ async def on_message(message):
                     e = json.loads(line[5:])
                     if e["type"] == "session":
                         cl.user_session.set("sid", e["session_id"])
+                        await cl.data.get_data_layer().update_thread(
+                            thread_id=cl.context.session.thread_id,
+                            metadata={"sid": e["session_id"]},
+                        )
                         if e.get("trace_id"):
                             steps.output += f"Trace {e['trace_id']}\n"
                     elif e["type"] == "progress":
@@ -139,7 +129,7 @@ async def on_message(message):
                         await reply.stream_token("\n\n" + e["detail"])
                         finished = True
                     elif e["type"] == "complete":
-                        completed = finished = True
+                        finished = True
         except httpx.HTTPError as exc:
             await reply.stream_token(f"\n\nChat service error ({type(exc).__name__}).")
             finished = True
@@ -148,8 +138,3 @@ async def on_message(message):
     if refs:
         await reply.stream_token(format_refs(refs))
     await reply.send()
-    if completed:
-        try:
-            await show_history()
-        except httpx.HTTPError:
-            await cl.Message(content="Unable to refresh history.").send()

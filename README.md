@@ -2,6 +2,8 @@
 
 A local, single-user Chainlit frontend for a Microsoft Agent Framework workflow. Each turn discovers the LiteLLM key's available resources, asks a restricted harness to choose one, validates the decision, and invokes it through the gateway. PostgreSQL stores completed conversation turns and source references. Langfuse receives execution metadata.
 
+See the [documentation index](docs/README.md) for architecture, connections, authentication, history, and operations.
+
 ## Run locally
 
 From this directory, with Python 3.12 or 3.13:
@@ -13,7 +15,7 @@ python -m pip install -e .
 cp .env.example .env
 ```
 
-Fill in the LiteLLM endpoint and execution key, Langfuse endpoint and keys, and a PostgreSQL connection URL. Use an existing local database dedicated to this application. If needed, create it on your existing server with `createdb agentorch`. The database role needs permission to create tables and indexes. The API creates its schema on startup.
+Fill in the LiteLLM endpoint and execution key, Langfuse endpoint and keys, and a PostgreSQL connection URL. Set `CHAINLIT_USERNAME`, `CHAINLIT_PASSWORD`, and `CHAINLIT_AUTH_SECRET` for the local chat login; generate a secret with `chainlit create-secret`. Use an existing local database dedicated to this application. If needed, create it on your existing server with `createdb agentorch`. The database role needs permission to create tables and indexes. The API creates its schema on startup.
 
 With PostgreSQL running, start the application from this directory. The launcher waits for the API to finish initializing before it starts Chainlit. Press Ctrl+C to stop both services.
 
@@ -21,13 +23,15 @@ With PostgreSQL running, start the application from this directory. The launcher
 python run.py
 ```
 
-Open http://127.0.0.1:8501. Send a message to start a conversation. Use New chat to see the history picker and reopen a saved conversation. Both services are unauthenticated and intended for one local operator.
+Open http://127.0.0.1:8501 and sign in with the configured Chainlit credentials. Send a message to start a conversation; use Chainlit's built-in history sidebar to reopen one. The API remains unauthenticated and intended for one local operator.
 
 ## Gateway configuration
 
 Set LITELLM_ENDPOINT to the proxy root (a trailing /v1 is also accepted). The default routing alias is gpt5.6luna. Set ROUTING_MODEL to another discovered chat-completion model if needed. It must accept JSON-object output. Give the execution key access to the gateway OpenAPI document, model list, and relevant agent and tool operations.
 
 Discovery checks the deployed OpenAPI paths on each turn. The current adapters support OpenAI chat completions with SSE, LiteLLM MCP REST list/call, and A2A JSON-RPC 0.2/0.3 Agent Cards, message streams and bounded task polling. Unsupported or unavailable discovery categories appear in the progress panel. An MCP tool must have a discovered input schema and a readOnlyHint, or an exact server_id/tool_name entry in READ_ONLY_MCP_TOOLS confirmed read-only by the operator. The gateway supplies both identifiers. This setting cannot add a missing tool or override a destructive hint.
+
+The in-memory routing registry is initialized on startup and refreshed for every turn. Each turn uses one snapshot for routing and validation; a failed refresh fails the turn rather than executing from a stale snapshot. GET /registry shows the latest eligible routing candidates and discovery warnings. GET /discovery remains the broader gateway inventory, including entries that are not eligible for routing. The harness receives conversation history and the eligible candidates, then the workflow validates its selection before invoking the gateway.
 
 ## API and observability
 
@@ -36,9 +40,9 @@ curl -N http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
   -d '{"message":"Find the travel policy"}'
 ```
 
-The session event contains the session ID for subsequent turns and the execution and trace identifiers. Progress events report discovery and actual executor activity. Delta and references events carry answer content. A complete event follows the database commit. A terminal error or interrupted stream can leave an incomplete answer on screen. Only completed turns appear in saved history. GET /sessions lists conversations and GET /sessions/{id}/messages restores one.
+The session event contains the session ID for subsequent turns and the execution and trace identifiers. Progress events report discovery and actual executor activity. Delta and references events carry answer content. A complete event follows the database commit. A terminal error or interrupted stream can leave an incomplete answer on screen. Only completed turns appear in saved history. GET /sessions lists conversations and GET /sessions/{id}/messages restores one. The backend stores user-visible messages in a serialized Microsoft Agent Framework `AgentSession`, using its `InMemoryHistoryProvider`; PostgreSQL persists the session between runs. Existing backend turns are read and carried forward on the next completed turn. Chainlit separately stores the display transcript needed for its history sidebar.
 
-Look up the trace ID from the progress panel in Langfuse. Routing and invocation are separate observations. The app forwards available usage and cost fields. Missing measurements are unknown. No prompts, answer bodies, or citation contents are explicitly sent to Langfuse by the application. The remote gateway may have its own logging policy.
+Look up the trace ID from the progress panel in Langfuse. Routing and invocation are separate observations. The app forwards available usage and cost fields. Missing measurements are unknown. Full prompt, answer, tool and reference content is sent to Langfuse by default when tracing is configured. Set LANGFUSE_CAPTURE_CONTENT=false to disable explicit content capture and Agent Framework sensitive-data capture. See [observability](docs/observability.md) for details and limits. The remote gateway may have its own logging policy.
 
 ## Verify
 
@@ -52,4 +56,4 @@ Open Swagger at http://127.0.0.1:8000/docs. GET /discovery lists gateway models,
 
 OpenAI-compatible text chat clients can use http://127.0.0.1:8000/v1 as their base URL and enterprise-orchestrator as the model. GET /v1/models advertises the alias. POST /v1/chat/completions accepts a messages array ending in a user message and optionally stream=true. Clients own history on this endpoint. Returned references appear in the assistant text. This exposes the orchestrator as a chat model for agent clients.
 
-Chainlit's Chat history panel lists saved conversations. Select one from a fresh chat to continue it, or select one during a conversation to review its transcript in the panel.
+Chainlit's built-in history lists conversations created after its data layer was enabled. Older conversations remain in the application database and available via the sessions API, but have not been imported into Chainlit's history.
