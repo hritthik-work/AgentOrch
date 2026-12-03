@@ -1,1 +1,55 @@
 # AgentOrch
+
+A local, single-user Chainlit frontend for a Microsoft Agent Framework workflow. Each turn discovers the LiteLLM key's available resources, asks a restricted harness to choose one, validates the decision, and invokes it through the gateway. PostgreSQL stores completed conversation turns and source references. Langfuse receives execution metadata.
+
+## Run locally
+
+From this directory, with Python 3.12 or 3.13:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+cp .env.example .env
+```
+
+Fill in the LiteLLM endpoint and execution key, Langfuse endpoint and keys, and a PostgreSQL connection URL. Use an existing local database dedicated to this application. If needed, create it on your existing server with `createdb agentorch`. The database role needs permission to create tables and indexes. The API creates its schema on startup.
+
+With PostgreSQL running, start the application from this directory. The launcher waits for the API to finish initializing before it starts Chainlit. Press Ctrl+C to stop both services.
+
+```sh
+python run.py
+```
+
+Open http://127.0.0.1:8501. Send a message to start a conversation. Use New chat to see the history picker and reopen a saved conversation. Both services are unauthenticated and intended for one local operator.
+
+## Gateway configuration
+
+Set LITELLM_ENDPOINT to the proxy root (a trailing /v1 is also accepted). The default routing alias is gpt5.6luna. Set ROUTING_MODEL to another discovered chat-completion model if needed. It must accept JSON-object output. Give the execution key access to the gateway OpenAPI document, model list, and relevant agent and tool operations.
+
+Discovery checks the deployed OpenAPI paths on each turn. The current adapters support OpenAI chat completions with SSE, LiteLLM MCP REST list/call, and A2A JSON-RPC 0.2/0.3 Agent Cards, message streams and bounded task polling. Unsupported or unavailable discovery categories appear in the progress panel. An MCP tool must have a discovered input schema and a readOnlyHint, or an exact server_id/tool_name entry in READ_ONLY_MCP_TOOLS confirmed read-only by the operator. The gateway supplies both identifiers. This setting cannot add a missing tool or override a destructive hint.
+
+## API and observability
+
+```sh
+curl -N http://127.0.0.1:8000/chat -H 'Content-Type: application/json' \
+  -d '{"message":"Find the travel policy"}'
+```
+
+The session event contains the session ID for subsequent turns and the execution and trace identifiers. Progress events report discovery and actual executor activity. Delta and references events carry answer content. A complete event follows the database commit. A terminal error or interrupted stream can leave an incomplete answer on screen. Only completed turns appear in saved history. GET /sessions lists conversations and GET /sessions/{id}/messages restores one.
+
+Look up the trace ID from the progress panel in Langfuse. Routing and invocation are separate observations. The app forwards available usage and cost fields. Missing measurements are unknown. No prompts, answer bodies, or citation contents are explicitly sent to Langfuse by the application. The remote gateway may have its own logging policy.
+
+## Verify
+
+Install the development dependencies with `python -m pip install -e ".[dev]"` and run `python -m pytest`. To also exercise the HTTP API, real harness client and database persistence across application restarts, set TEST_DATABASE_URL to a disposable PostgreSQL database before running the tests. This test writes sessions in that database and uses a local test gateway.
+
+For live verification, try a model question, a Sinequa search, and a request matching the discovered agent's skills. Check the selected resource, returned sources, history after reopening, and corresponding Langfuse observation. Enterprise endpoints and costs require verification with the configured services.
+
+## Discovery and model clients
+
+Open Swagger at http://127.0.0.1:8000/docs. GET /discovery lists gateway models, agents with Agent Card details, MCP servers and MCP tools with their input schemas. Use GET /discovery/{kind} to inspect one category. Each category reports listing failures in its warnings. Inventory visibility does not grant invocation permission.
+
+OpenAI-compatible text chat clients can use http://127.0.0.1:8000/v1 as their base URL and enterprise-orchestrator as the model. GET /v1/models advertises the alias. POST /v1/chat/completions accepts a messages array ending in a user message and optionally stream=true. Clients own history on this endpoint. Returned references appear in the assistant text. This exposes the orchestrator as a chat model for agent clients.
+
+Chainlit's Chat history panel lists saved conversations. Select one from a fresh chat to continue it, or select one during a conversation to review its transcript in the panel.
