@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from .connectors.gateway import GatewayError
 from .connectors.langfuse import content, observation, report
 from .workflow import build
 
@@ -52,7 +53,12 @@ async def inventory(request, categories):
     try:
         paths = (await gateway.request("GET", "openapi.json"))["paths"]
     except (httpx.HTTPError, ValueError, KeyError) as exc:
-        raise HTTPException(502, "Gateway OpenAPI unavailable") from exc
+        diagnostic = (
+            exc.diagnostic if isinstance(exc, GatewayError) else type(exc).__name__
+        )
+        raise HTTPException(
+            502, f"Gateway OpenAPI unavailable ({diagnostic or type(exc).__name__})"
+        ) from exc
 
     def endpoint(*choices):
         return next((p.lstrip("/") for p in choices if "get" in paths.get(p, {})), None)
@@ -107,8 +113,11 @@ async def inventory(request, categories):
                         result["warnings"].append(f"Card unavailable for {agent}")
                 result["items"].append(record)
         except (KeyError, TypeError, httpx.HTTPError, ValueError) as exc:
+            diagnostic = (
+                exc.diagnostic if isinstance(exc, GatewayError) else type(exc).__name__
+            )
             result["warnings"].append(
-                f"Gateway listing unavailable ({type(exc).__name__})"
+                f"Gateway listing unavailable ({diagnostic or type(exc).__name__})"
             )
         return result
 

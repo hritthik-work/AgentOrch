@@ -37,7 +37,7 @@ def build(gateway, router, model, history, root):
             )
 
         builder.add_edge(
-            validate, create_invocation(kind, gateway, root), condition=matches
+            validate, create_invocation(kind, gateway, root, model), condition=matches
         )
     graph = builder.build()
 

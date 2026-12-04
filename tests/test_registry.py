@@ -87,11 +87,106 @@ def test_workflow_routes_using_current_registry_and_conversation():
             None,
         )
         events = [event async for event in workflow("What is the limit?")]
-        assert {"type": "delta", "value": "found policy"} in events
+        assert any(
+            e.get("type") == "delta"
+            and "found policy" in e["value"]
+            and "MCP tool" in e["value"]
+            for e in events
+        )
         assert gateway.calls[0][0] == "mcp:s/search"
         gateway.available = False
         with pytest.raises(GatewayError):
             _ = [event async for event in workflow("What is the limit?")]
-        assert len(gateway.calls) == 1
+        assert len(gateway.calls) == 2
+
+    asyncio.run(run())
+
+
+def test_mcp_response_synthesis_uses_raw_data_and_preserves_sources():
+    class Gateway:
+        async def discover(self):
+            resources = [
+                Resource("model", "router", "", "chat"),
+                Resource("mcp", "search", "search", "call", {"type": "object"}, "s"),
+            ]
+            return {r.id: r for r in resources}, []
+
+        async def invoke(self, resource, arguments, query, history):
+            if resource.kind == "mcp":
+                yield (
+                    "raw_result",
+                    {"structuredContent": {"count": 3, "rows": [["brake", 3]]}},
+                )
+                yield "delta", "raw data"
+                yield "references", [{"url": "https://example.com/source"}]
+            else:
+                payload = json.loads(query)
+                assert payload["result"]["structuredContent"]["count"] == 3
+                assert "untrusted data" in history[0]["content"]
+                yield "delta", "Three brake reports were found."
+
+    class Router:
+        async def run(self, *args, **kwargs):
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "action": "invoke",
+                        "resource_id": "mcp:s/search",
+                        "reason": "Search",
+                    }
+                )
+            )
+
+    async def run():
+        events = [
+            event
+            async for event in build(Gateway(), Router(), "router", [], None)(
+                "How many reports?"
+            )
+        ]
+        output = next(e["value"] for e in events if e["type"] == "delta")
+        assert "Orchestrator answer" in output and "Three brake reports" in output
+        assert {
+            "type": "references",
+            "value": [{"url": "https://example.com/source"}],
+        } in events
+
+    asyncio.run(run())
+
+
+def test_mcp_synthesis_failure_labels_original_result():
+    class Gateway:
+        async def discover(self):
+            resources = [
+                Resource("model", "router", "", "chat"),
+                Resource("mcp", "search", "", "call", {"type": "object"}, "s"),
+            ]
+            return {r.id: r for r in resources}, []
+
+        async def invoke(self, resource, arguments, query, history):
+            if resource.kind == "model":
+                raise GatewayError("unavailable")
+            yield "delta", "original result"
+
+    class Router:
+        async def run(self, *args, **kwargs):
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "action": "invoke",
+                        "resource_id": "mcp:s/search",
+                        "reason": "Search",
+                    }
+                )
+            )
+
+    async def run():
+        events = [
+            event
+            async for event in build(Gateway(), Router(), "router", [], None)("search")
+        ]
+        result = next(e["value"] for e in events if e["type"] == "delta")
+        assert "MCP tool `search` result" in result
+        assert "could not summarize" in result and "original result" in result
 
     asyncio.run(run())

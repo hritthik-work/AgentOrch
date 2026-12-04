@@ -10,7 +10,9 @@ import httpx
 
 
 class GatewayError(ValueError):
-    pass
+    def __init__(self, message, *, diagnostic=None):
+        super().__init__(message)
+        self.diagnostic = diagnostic
 
 
 @dataclass
@@ -114,10 +116,16 @@ def metrics(usage=None, cost=None):
 class Gateway:
     def __init__(self, client, approved=()):
         self.client = client
-        self.approved = set(approved)
+        self.approved = {item.strip() for item in approved if item.strip()}
 
     async def request(self, method, path, **kwargs):
-        response = await self.client.request(method, path, **kwargs)
+        try:
+            response = await self.client.request(method, path, **kwargs)
+        except httpx.RequestError as exc:
+            diagnostic = f"{method} {path} failed ({type(exc).__name__})"
+            raise GatewayError(
+                f"Gateway request {diagnostic}", diagnostic=diagnostic
+            ) from exc
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -136,30 +144,56 @@ class Gateway:
                 pass
             suffix = f": {str(detail)[:400]}" if detail else ""
             raise GatewayError(
-                f"Gateway {method} {path} returned HTTP {response.status_code}{suffix}"
+                f"Gateway {method} {path} returned HTTP {response.status_code}{suffix}",
+                diagnostic=f"{method} {path} returned HTTP {response.status_code}",
             ) from exc
         try:
             return response.json()
         except ValueError as exc:
-            raise GatewayError(f"Gateway {method} {path} returned invalid JSON") from exc
+            raise GatewayError(
+                f"Gateway {method} {path} returned invalid JSON",
+                diagnostic=f"{method} {path} returned invalid JSON",
+            ) from exc
 
     async def discover(self):
-        paths = (await self.request("GET", "openapi.json"))["paths"]
+        try:
+            paths = (await self.request("GET", "openapi.json"))["paths"]
+            if not isinstance(paths, dict):
+                raise TypeError("paths is not an object")
+        except (KeyError, TypeError) as exc:
+            raise GatewayError(
+                "Gateway OpenAPI document has no valid paths object"
+            ) from exc
 
         def path(method, *choices):
             for choice in choices:
                 if method in paths.get(choice, {}):
                     return choice.lstrip("/")
-            raise GatewayError("Operation missing from gateway specification")
+            raise GatewayError(
+                "Operation missing from gateway specification",
+                diagnostic=f"OpenAPI is missing {method.upper()} {' or '.join(choices)}",
+            )
 
         async def models():
             endpoint = path("post", "/v1/chat/completions", "/chat/completions")
             data = await self.request("GET", path("get", "/v1/models", "/models"))
-            return [
-                Resource("model", m["id"], m.get("description") or m["id"], endpoint)
-                for m in data["data"]
-                if m["id"] != "enterprise-orchestrator"
-            ]
+            records = data if isinstance(data, list) else data["data"]
+            found = []
+            for m in records:
+                if (
+                    not isinstance(m, dict)
+                    or not isinstance(m.get("id"), str)
+                    or not m["id"]
+                ):
+                    warnings.append("Skipped malformed model record")
+                    continue
+                if m["id"] != "enterprise-orchestrator":
+                    found.append(
+                        Resource(
+                            "model", m["id"], m.get("description") or m["id"], endpoint
+                        )
+                    )
+            return found
 
         warnings = []
 
@@ -167,24 +201,35 @@ class Gateway:
             endpoint = path("post", "/mcp-rest/tools/call")
             data = await self.request("GET", path("get", "/mcp-rest/tools/list"))
             found = []
+            excluded = {"policy": 0, "schema": 0}
             for t in data["tools"]:
                 if not isinstance(t, dict):
                     warnings.append("Skipped malformed MCP tool record")
                     continue
                 info = t.get("mcp_info") or {}
-                server = info.get("server_id") if isinstance(info, dict) else None
+                server = (
+                    info.get("server_id") if isinstance(info, dict) else None
+                ) or t.get("server_id")
                 name = t.get("name")
-                if not isinstance(server, str) or not server or not isinstance(name, str) or not name:
+                if (
+                    not isinstance(server, str)
+                    or not server
+                    or not isinstance(name, str)
+                    or not name
+                ):
                     warnings.append("Skipped MCP tool without server ID or name")
                     continue
                 hints = t.get("annotations") or {}
                 if not isinstance(hints, dict):
-                    warnings.append(f"Skipped MCP tool with invalid annotations: {server}/{name}")
+                    warnings.append(
+                        f"Skipped MCP tool with invalid annotations: {server}/{name}"
+                    )
                     continue
                 if hints.get("destructiveHint") or not (
                     hints.get("readOnlyHint") is True
                     or f"{server}/{name}" in self.approved
                 ):
+                    excluded["policy"] += 1
                     continue
                 if isinstance(t.get("inputSchema"), dict):
                     found.append(
@@ -197,13 +242,29 @@ class Gateway:
                             server,
                         )
                     )
+                else:
+                    excluded["schema"] += 1
+            if excluded["policy"]:
+                warnings.append(
+                    f"{excluded['policy']} MCP tools excluded by read-only policy"
+                )
+            if excluded["schema"]:
+                warnings.append(
+                    f"{excluded['schema']} MCP tools excluded because input schemas are missing"
+                )
             return found
 
         async def agents():
             records = await self.request("GET", path("get", "/v1/agents"))
             found = []
             for a in records if isinstance(records, list) else records["data"]:
-                name = a.get("agent_id") or a["agent_name"]
+                if not isinstance(a, dict):
+                    warnings.append("Skipped malformed agent record")
+                    continue
+                name = a.get("agent_id") or a.get("agent_name")
+                if not isinstance(name, str) or not name:
+                    warnings.append("Skipped agent without ID or name")
+                    continue
                 if name in (".", "..") or "/" in name:
                     continue
                 token = quote(name, safe="")
@@ -251,8 +312,11 @@ class Gateway:
             await asyncio.gather(models(), tools(), agents(), return_exceptions=True),
         ):
             if isinstance(result, Exception):
+                diagnostic = (
+                    result.diagnostic if isinstance(result, GatewayError) else None
+                )
                 warnings.append(
-                    f"{kind} discovery unavailable ({type(result).__name__})"
+                    f"{kind} discovery unavailable: {diagnostic or type(result).__name__}"
                 )
             else:
                 inventory.update((r.id, r) for r in result)
@@ -317,6 +381,7 @@ class Gateway:
                 raise GatewayError(
                     f"MCP tool {resource.id} failed: {str(details or 'unspecified tool error')[:400]}"
                 )
+            yield "raw_result", result
         else:
 
             async def rpc(method, params):
@@ -360,7 +425,11 @@ class Gateway:
                         frame = json.loads(line[5:])
                         if "error" in frame:
                             error = frame["error"]
-                            message = error.get("message", "request failed") if isinstance(error, dict) else str(error)
+                            message = (
+                                error.get("message", "request failed")
+                                if isinstance(error, dict)
+                                else str(error)
+                            )
                             raise GatewayError(f"A2A stream failed: {message[:400]}")
                         event = frame["result"]
                         status = event.get("status") or {}

@@ -46,7 +46,7 @@ def test_gateway_turn(kind):
             }[p]
         else:
             calls.append(p)
-            if kind == "model":
+            if p == "/v1/chat/completions":
                 return httpx.Response(
                     200,
                     text='data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n',
@@ -87,8 +87,17 @@ def test_gateway_turn(kind):
         assert not calls
     else:
         events = asyncio.run(run())
-        assert len(calls) == int(kind != "clarify")
-        assert {"type": "delta", "value": "ok"} in events
+        assert len(calls) == (2 if kind == "mcp" else int(kind != "clarify"))
+        if kind == "mcp":
+            assert any(
+                e.get("type") == "delta"
+                and "Orchestrator answer" in e["value"]
+                and "ok" in e["value"]
+                for e in events
+            )
+            assert {"type": "references", "value": ["doc"]} in events
+        else:
+            assert {"type": "delta", "value": "ok"} in events
         assert any(e["type"] == "progress" for e in events)
 
 
@@ -164,14 +173,19 @@ def test_discovery_keeps_valid_tools_and_requires_explicit_approval():
     }
 
     def transport(req):
-        return httpx.Response(200, json={
-            "/openapi.json": {"paths": paths},
-            "/v1/models": {"data": [{"id": "router"}]},
-            "/mcp-rest/tools/list": {"tools": [{"name": "broken"}, tool]},
-        }[req.url.path])
+        return httpx.Response(
+            200,
+            json={
+                "/openapi.json": {"paths": paths},
+                "/v1/models": {"data": [{"id": "router"}]},
+                "/mcp-rest/tools/list": {"tools": [{"name": "broken"}, tool]},
+            }[req.url.path],
+        )
 
     async def run(approved):
-        async with httpx.AsyncClient(base_url="https://gateway", transport=httpx.MockTransport(transport)) as http:
+        async with httpx.AsyncClient(
+            base_url="https://gateway", transport=httpx.MockTransport(transport)
+        ) as http:
             return await Gateway(http, approved).discover()
 
     resources, warnings = asyncio.run(run([]))
@@ -179,3 +193,47 @@ def test_discovery_keeps_valid_tools_and_requires_explicit_approval():
     assert any("without server ID" in warning for warning in warnings)
     resources, _ = asyncio.run(run(["bing/azure_bing_search"]))
     assert "mcp:bing/azure_bing_search" in resources
+
+
+def test_discovery_reports_specific_missing_or_forbidden_operations():
+    paths = {
+        "/v1/models": {"get": {}},
+        "/v1/chat/completions": {"post": {}},
+        "/mcp-rest/tools/list": {"get": {}},
+        "/mcp-rest/tools/call": {"post": {}},
+    }
+
+    def transport(req):
+        if req.url.path == "/openapi.json":
+            return httpx.Response(200, json={"paths": paths})
+        if req.url.path == "/v1/models":
+            return httpx.Response(
+                403, json={"error": {"message": "sensitive server detail"}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "tools": [
+                    {
+                        "name": "unsafe",
+                        "mcp_info": {"server_id": "s"},
+                        "inputSchema": {},
+                        "annotations": None,
+                    }
+                ]
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="https://gateway", transport=httpx.MockTransport(transport)
+        ) as http:
+            _, warnings = await Gateway(http).discover()
+            assert any("GET v1/models returned HTTP 403" in w for w in warnings)
+            assert any("GET /v1/agents" in w for w in warnings)
+            assert any(
+                "1 MCP tools excluded by read-only policy" in w for w in warnings
+            )
+            assert "sensitive server detail" not in str(warnings)
+
+    asyncio.run(run())

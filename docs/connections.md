@@ -27,7 +27,7 @@ The broader discovery API also lists MCP servers and tools, including entries th
 
 A tool without `readOnlyHint: true` is excluded unless its exact `server_id/tool_name` is in `READ_ONLY_MCP_TOOLS`. A destructive hint overrides that allowlist. Explicitly approve only tools whose read-only behavior has been verified. An allowlist entry does not make an undiscovered tool available.
 
-For model invocation, the connector forwards the existing text history. For A2A it sends the routing decision's standalone query, or the original query if none was supplied. MCP receives the selected tool arguments. Results and references are forwarded to the client; tool results are not automatically rewritten into a synthesized answer.
+For model invocation, the connector forwards the existing text history. For A2A it sends the routing decision's standalone query, or the original query if none was supplied. MCP receives the selected tool arguments. After a successful MCP call, the configured routing model receives the question, conversation and complete tool result through the same gateway and writes an attributed answer. References are forwarded separately. If synthesis fails, the original tool result is presented with a clear label. This extra model call has its own latency and cost; it may produce an imperfect interpretation, so the original tool data and trace remain important for verification.
 
 ## Application endpoints
 

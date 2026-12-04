@@ -36,7 +36,7 @@ def create_entry(registry, model, root):
             )
             if f"model:{model}" not in turn.resources:
                 raise GatewayError(
-                    "Routing model unavailable. Check ROUTING_MODEL and gateway discovery."
+                    f"Routing model {model!r} unavailable. Check ROUTING_MODEL, gateway model discovery and the warnings above."
                 )
             await ctx.send_message(turn)
 
