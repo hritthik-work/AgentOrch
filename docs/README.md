@@ -3,6 +3,7 @@
 These documents describe the current code, not a promised production architecture.
 
 - [Coding-agent guide](agent-guide.md) and [development logs](devlogs/): instructions and change records.
+- [Stakeholder demo script](demo-script.md): presenter narration, live prompts, recording cues and trace walkthrough.
 - [V5 stakeholder architecture](v5-stakeholder-architecture.md): presentation-ready flow diagrams, example and boundaries.
 - [Architecture and request flow](architecture.md): the components, registry, MAF workflow, and execution boundary.
 - [Connections and protocols](connections.md): gateway discovery, MCP, A2A, model streaming, Langfuse, and API contracts.
