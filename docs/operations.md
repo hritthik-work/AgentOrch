@@ -39,6 +39,8 @@ Check the returned warnings, selected resource, answer and references in a real 
 | --- | --- |
 | Login fails | Set a nonempty `CHAINLIT_PASSWORD`, the correct username, and `CHAINLIT_AUTH_SECRET`; restart Chainlit. |
 | Sidebar missing or empty | Confirm login and PostgreSQL connectivity, that the API created Chainlit tables, and that the conversation was created after the Chainlit data layer was enabled. Earlier backend sessions are not automatically imported into the sidebar. |
+| Chainlit reports `column "autoCollapse" ... does not exist` | Restart the updated API with a database role permitted to alter the `steps` table. Startup adds the missing column without dropping existing chat data. |
+| Chainlit warns that its storage client is not initialized | This refers to storage for uploaded files and other elements, not PostgreSQL chat messages. File uploads are disabled in this application, and no element storage provider is configured. |
 | `Routing model unavailable` | Compare `ROUTING_MODEL` exactly to `/discovery/models`; check the gateway key and supported chat endpoint. |
 | Tool visible in `/discovery` but absent from `/registry` | Check its schema, server ID, read-only annotation, destructive hint and allowlist; also check discovery warnings. |
 | Discovery fails on a different machine | Compare its `LITELLM_ENDPOINT` (including any gateway path prefix), configured routing model, network/VPN/proxy and trusted CA settings. Inspect `/discovery` and `/registry` warnings for missing OpenAPI operations, HTTP status codes, and policy exclusions. Share sanitized output only; never share API keys. |

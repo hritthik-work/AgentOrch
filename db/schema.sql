@@ -30,8 +30,9 @@ CREATE TABLE IF NOT EXISTS steps (
     "isError" boolean, "metadata" jsonb, "tags" text[], "input" text,
     "output" text, "createdAt" text, "command" text, "start" text, "end" text,
     "generation" jsonb, "showInput" text, "language" text, "indent" int,
-    "defaultOpen" boolean, "modes" jsonb
+    "defaultOpen" boolean, "autoCollapse" boolean, "modes" jsonb
 );
+ALTER TABLE steps ADD COLUMN IF NOT EXISTS "autoCollapse" boolean;
 CREATE TABLE IF NOT EXISTS elements (
     "id" uuid PRIMARY KEY, "threadId" uuid REFERENCES threads("id") ON DELETE CASCADE,
     "type" text, "url" text, "chainlitKey" text, "name" text NOT NULL,
