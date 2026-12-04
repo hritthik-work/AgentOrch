@@ -102,6 +102,63 @@ def normalize(value):
     )
 
 
+def a2a_application_failure(value):
+    """Recognize explicit business failures in A2A message or artifact payloads."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if isinstance(value, list):
+        return next(
+            (failure for item in value if (failure := a2a_application_failure(item))),
+            None,
+        )
+    if not isinstance(value, dict):
+        return None
+    analysis_status = value.get("analysis_status")
+    if isinstance(analysis_status, str) and analysis_status.lower() == "failed":
+        diagnostic = value.get("diagnostic")
+        diagnostic = diagnostic if isinstance(diagnostic, dict) else {}
+        return {
+            "summary": value.get("summary")
+            if isinstance(value.get("summary"), str)
+            else None,
+            "error_code": value.get("error_code")
+            if isinstance(value.get("error_code"), str)
+            else None,
+            "fingerprint": diagnostic.get("failure_fingerprint")
+            if isinstance(diagnostic.get("failure_fingerprint"), str)
+            else None,
+        }
+    for key in (
+        "artifacts",
+        "artifact",
+        "parts",
+        "message",
+        "text",
+        "data",
+        "structuredContent",
+    ):
+        if key in value and (failure := a2a_application_failure(value[key])):
+            return failure
+    return None
+
+
+def a2a_failure_text(failure):
+    lines = [
+        "The selected A2A agent reported that it could not complete the requested analysis."
+    ]
+    if failure["summary"]:
+        lines.append(failure["summary"])
+    if failure["error_code"]:
+        lines.append(f"Agent error code: {failure['error_code']}.")
+    if failure["fingerprint"]:
+        lines.append(f"Diagnostic fingerprint: {failure['fingerprint']}.")
+    lines.append("Please share the diagnostic information with the agent owner.")
+    return "\n\n".join(lines)
+
+
 def metrics(usage=None, cost=None):
     counts = {}
     for src, dest in (
@@ -534,6 +591,7 @@ class Gateway:
                     "params": params,
                 }
                 terminal = False
+                reported_failure = False
                 async with self.client.stream(
                     "POST", resource.stream_path, json=body
                 ) as response:
@@ -566,7 +624,22 @@ class Gateway:
                         )
                         if event.get("parts"):
                             payload = event
-                        if payload:
+                        if (
+                            payload
+                            and not reported_failure
+                            and (failure := a2a_application_failure(payload))
+                        ):
+                            reported_failure = True
+                            yield "raw_result", payload
+                            yield (
+                                "resource_error",
+                                {
+                                    "error_code": failure["error_code"],
+                                    "fingerprint": failure["fingerprint"],
+                                },
+                            )
+                            yield "delta", a2a_failure_text(failure)
+                        elif payload and not reported_failure:
                             text, refs = normalize(payload)
                             yield "delta", text
                             yield "references", [json.loads(r) for r in refs]
@@ -612,6 +685,18 @@ class Gateway:
                 "input-required",
             ):
                 raise GatewayError("A2A task did not complete")
+        if resource.kind == "a2a" and (failure := a2a_application_failure(result)):
+            yield "raw_result", result
+            yield (
+                "resource_error",
+                {
+                    "error_code": failure["error_code"],
+                    "fingerprint": failure["fingerprint"],
+                },
+            )
+            yield "delta", a2a_failure_text(failure)
+            yield "metrics", metrics(result.get("usage"), result.get("cost"))
+            return
         text, refs = normalize(result)
         yield "delta", text
         yield "references", [json.loads(r) for r in refs]

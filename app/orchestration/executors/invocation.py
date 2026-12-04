@@ -39,6 +39,7 @@ def create_invocation(kind, gateway, root, model):
         ) as span:
             answer, references = [], []
             raw_result = None
+            resource_error = None
             async for event, value in gateway.invoke(
                 resource,
                 decision.arguments,
@@ -53,19 +54,48 @@ def create_invocation(kind, gateway, root, model):
                     references.extend(value)
                 elif event == "raw_result":
                     raw_result = value
+                elif event == "resource_error":
+                    resource_error = value
+                    diagnostics.event(
+                        "invocation.application_failed",
+                        resource_id=resource.id,
+                        kind=kind,
+                        error_code=value.get("error_code"),
+                        fingerprint=value.get("fingerprint"),
+                    )
+                    if span:
+                        report(
+                            span.update,
+                            level="ERROR",
+                            status_message="Downstream agent reported an application failure",
+                        )
+                    await ctx.yield_output(
+                        {
+                            "type": "progress",
+                            "detail": "The selected agent reported an application failure",
+                            "resource": resource.id,
+                        }
+                    )
                 if kind != "mcp" and event != "raw_result":
                     await ctx.yield_output({"type": event, "value": value})
             if span:
                 report(
                     span.update,
                     output=content(
-                        {"answer": "".join(answer), "references": references}
+                        {
+                            "answer": "".join(answer),
+                            "references": references,
+                            "downstream_response": raw_result
+                            if resource_error
+                            else None,
+                        }
                     ),
                 )
             diagnostics.event(
                 "invocation.completed",
                 resource_id=resource.id,
                 kind=kind,
+                outcome="application_failure" if resource_error else "completed",
                 result_characters=sum(len(a) for a in answer),
                 references=len(references),
             )
@@ -113,7 +143,7 @@ def create_invocation(kind, gateway, root, model):
                         raise ValueError("Empty synthesis response")
                     if synthesis:
                         report(synthesis.update, output=content("".join(generated)))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - return the original tool result
                 log.warning("MCP response synthesis failed (%s)", type(exc).__name__)
                 diagnostics.event(
                     "synthesis.failed",

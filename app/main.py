@@ -17,7 +17,6 @@ from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic import BaseModel, StringConstraints
 
 from .connectors.gateway import Gateway, GatewayError
-from .interfaces import router as interface_router
 from .connectors.langfuse import (
     content,
     create_client,
@@ -26,9 +25,11 @@ from .connectors.langfuse import (
     record_routing_cost,
     report,
 )
-from .orchestration.registry import ResourceRegistry
+from .interfaces import router as interface_router
 from .orchestration import diagnostics
-from .storage.history import append_turn, load_session, messages as session_messages
+from .orchestration.registry import ResourceRegistry
+from .storage.history import append_turn, load_session
+from .storage.history import messages as session_messages
 from .workflow import build, harness
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,6 +168,7 @@ async def chat(body: Chat):
             ) as root,
         ):
             answer, refs = [], []
+            resource_error = False
             try:
                 yield sse(
                     {
@@ -201,6 +203,8 @@ async def chat(body: Chat):
                             answer.append(event["value"])
                         if event["type"] == "references":
                             refs.extend(r for r in event["value"] if r not in refs)
+                        if event["type"] == "resource_error":
+                            resource_error = True
                         yield sse(event)
                     if not any(answer):
                         raise GatewayError("Resource returned no answer")
@@ -210,10 +214,14 @@ async def chat(body: Chat):
                 if root:
                     report(
                         root.update,
+                        level="ERROR" if resource_error else "DEFAULT",
+                        status_message="Downstream agent reported an application failure"
+                        if resource_error
+                        else None,
                         output=content({"answer": "".join(answer), "references": refs}),
                     )
                 yield sse({"type": "complete"})
-            except Exception as exc:  # Terminate every failed SSE stream.
+            except Exception as exc:  # noqa: BLE001 - terminate failed SSE streams
                 detail = (
                     str(exc)
                     if isinstance(exc, GatewayError)

@@ -49,6 +49,7 @@ def build(gateway, router, model, history, root):
             sensitive={"query": query, "history": history},
             history_messages=len(history),
         )
+        outcome = "success"
         try:
             async for event in graph.run(
                 TurnContext(query=query, history=history), stream=True
@@ -57,6 +58,11 @@ def build(gateway, router, model, history, root):
                     diagnostics.event("executor.started", executor=event.executor_id)
                     yield {"type": "progress", "detail": event.executor_id}
                 elif event.type in ("output", "intermediate"):
+                    if (
+                        isinstance(event.data, dict)
+                        and event.data.get("type") == "resource_error"
+                    ):
+                        outcome = "application_failure"
                     yield event.data
                 elif event.type in ("failed", "executor_failed", "error"):
                     details = event.details
@@ -71,7 +77,7 @@ def build(gateway, router, model, history, root):
                     raise GatewayError(
                         f"Workflow failed during {event.executor_id or 'execution'}"
                     )
-            diagnostics.event("workflow.completed")
+            diagnostics.event("workflow.completed", outcome=outcome)
         finally:
             diagnostics.reset(tokens)
 

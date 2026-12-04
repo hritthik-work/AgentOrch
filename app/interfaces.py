@@ -184,6 +184,7 @@ async def completions(body: Completion, request: Request):
         refs = []
         answered = False
         answer = []
+        resource_error = False
         async with asyncio.timeout(120):
             with (
                 diagnostics.execution(base["id"]),
@@ -203,11 +204,17 @@ async def completions(body: Completion, request: Request):
                         yield event["value"]
                     elif event["type"] == "references":
                         refs.extend(r for r in event["value"] if r not in refs)
+                    elif event["type"] == "resource_error":
+                        resource_error = True
                 if not answered:
                     raise ValueError("Empty response")
                 if root:
                     report(
                         root.update,
+                        level="ERROR" if resource_error else "DEFAULT",
+                        status_message="Downstream agent reported an application failure"
+                        if resource_error
+                        else None,
                         output=content({"answer": "".join(answer), "references": refs}),
                     )
                 if refs:
@@ -242,7 +249,7 @@ async def completions(body: Completion, request: Request):
                 async for text in pieces():
                     yield chunk({"content": text})
                 yield chunk({}, "stop")
-            except Exception:
+            except Exception:  # noqa: BLE001 - terminate failed SSE streams
                 yield 'data: {"error":{"message":"Workflow execution failed","type":"server_error"}}\n\n'
             yield "data: [DONE]\n\n"
 

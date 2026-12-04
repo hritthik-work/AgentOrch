@@ -187,3 +187,88 @@ def test_unsupported_agent_interfaces_are_reported(card):
             )
 
     asyncio.run(run())
+
+
+def test_completed_a2a_task_with_failed_analysis_is_reported_as_failure():
+    payload = {
+        "status": "completed",
+        "analysis_status": "failed",
+        "error_code": "planner_failed",
+        "summary": "The schedule analysis could not complete.",
+        "diagnostic": {
+            "failure_fingerprint": "sample123",
+            "failure_trace": ["private.py:12"],
+        },
+    }
+
+    def transport(req):
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "task": {
+                        "status": {"state": "TASK_STATE_COMPLETED"},
+                        "artifacts": [
+                            {
+                                "artifactId": "internal-artifact",
+                                "parts": [{"text": json.dumps(payload)}],
+                            }
+                        ],
+                    }
+                }
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="https://gateway", transport=httpx.MockTransport(transport)
+        ) as client:
+            return [
+                event
+                async for event in Gateway(client).invoke(
+                    Resource("a2a", "agent", "", "a2a/agent", protocol_version="1.0"),
+                    {},
+                    "question",
+                    [],
+                )
+            ]
+
+    events = asyncio.run(run())
+    assert (
+        "resource_error",
+        {"error_code": "planner_failed", "fingerprint": "sample123"},
+    ) in events
+    message = next(value for kind, value in events if kind == "delta")
+    assert (
+        "could not complete" in message
+        and "planner_failed" in message
+        and "sample123" in message
+    )
+    assert "private.py" not in message and "internal-artifact" not in message
+    assert not any(kind == "references" for kind, _ in events)
+
+
+def test_a2a_success_containing_failure_word_remains_normal():
+    from app.connectors.gateway import a2a_application_failure
+
+    assert (
+        a2a_application_failure(
+            {
+                "artifacts": [
+                    {
+                        "parts": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "analysis_status": "completed",
+                                        "summary": "No failed tests",
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                ]
+            }
+        )
+        is None
+    )

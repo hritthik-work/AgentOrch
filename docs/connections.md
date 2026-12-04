@@ -29,6 +29,8 @@ An MCP tool without a read-only annotation is eligible, as requested for this de
 
 For model invocation, the connector forwards the existing text history. For A2A it sends the routing decision's standalone query, or the original query if none was supplied. MCP receives the selected tool arguments. After a successful MCP call, the configured routing model receives the question, conversation and complete tool result through the same gateway and writes an attributed answer. References are forwarded separately. If synthesis fails, the original tool result is presented with a clear label. This extra model call has its own latency and cost; it may produce an imperfect interpretation, so the original tool data and trace remain important for verification.
 
+A completed A2A transport task can still contain an application-level failure. When a returned message or artifact explicitly reports `analysis_status: failed`, the connector returns a clear failure message with any error code and diagnostic fingerprint. It records an `invocation.application_failed` diagnostic and marks the invocation and request observations as errors. A completed SSE response in this case means that the failure message was delivered and saved; it does not mean the downstream analysis succeeded. This handling does not diagnose or repair the downstream agent's planner.
+
 ## Application endpoints
 
 | Endpoint | Purpose |

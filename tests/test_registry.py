@@ -190,3 +190,63 @@ def test_mcp_synthesis_failure_labels_original_result():
         assert "could not summarize" in result and "original result" in result
 
     asyncio.run(run())
+
+
+def test_a2a_application_failure_is_not_reported_as_success(caplog):
+    import logging
+
+    class Gateway:
+        async def discover(self):
+            resources = [
+                Resource("model", "router", "", "chat"),
+                Resource("a2a", "agent", "", "a2a/agent"),
+            ]
+            return {r.id: r for r in resources}, []
+
+        async def invoke(self, resource, arguments, query, history):
+            yield "raw_result", {"analysis_status": "failed", "diagnostic": "private"}
+            yield (
+                "resource_error",
+                {"error_code": "planner_failed", "fingerprint": "example"},
+            )
+            yield "delta", "The agent could not complete the request."
+
+    class Router:
+        async def run(self, *args, **kwargs):
+            return SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "action": "invoke",
+                        "resource_id": "a2a:agent",
+                        "reason": "Agent requested",
+                    }
+                )
+            )
+
+    async def run():
+        return [
+            event
+            async for event in build(Gateway(), Router(), "router", [], None)(
+                "question"
+            )
+        ]
+
+    with caplog.at_level(logging.INFO, logger="app.orchestration"):
+        events = asyncio.run(run())
+    assert any(
+        e.get("type") == "resource_error"
+        and e["value"]["error_code"] == "planner_failed"
+        for e in events
+    )
+    assert any(
+        e.get("type") == "progress" and "application failure" in e["detail"]
+        for e in events
+    )
+    assert "invocation.application_failed" in caplog.text
+    assert '"outcome": "application_failure"' in caplog.text
+    assert any(
+        '"stage": "workflow.completed"' in record.message
+        and '"outcome": "application_failure"' in record.message
+        for record in caplog.records
+    )
+    assert "private" not in caplog.text

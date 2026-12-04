@@ -60,3 +60,56 @@ def test_catalog():
     result = TestClient(app).get("/discovery").json()
     assert result["mcp-servers"]["items"] == [{"server_name": "search"}]
     assert result["agents"]["warnings"]
+
+
+def test_model_interface_marks_downstream_failure_on_trace(monkeypatch):
+    from langfuse import Langfuse
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+    from opentelemetry.trace.status import StatusCode
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    trace = Langfuse(
+        public_key="test-a2a-failure",
+        secret_key="test",
+        base_url="http://localhost:9999",
+        tracer_provider=provider,
+        span_exporter=exporter,
+    )
+    app = FastAPI()
+    app.include_router(interfaces.router)
+    app.state.gateway = app.state.router = None
+    app.state.trace = trace
+    app.state.model = "reason"
+
+    def build(*args):
+        async def run(query):
+            yield {"type": "resource_error", "value": {"error_code": "planner_failed"}}
+            yield {"type": "delta", "value": "The agent reported a failure."}
+
+        return run
+
+    monkeypatch.setattr(interfaces, "build", build)
+    response = TestClient(app).post(
+        "/v1/chat/completions",
+        json={
+            "model": "enterprise-orchestrator",
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert response.status_code == 200
+    assert (
+        response.json()["choices"][0]["message"]["content"]
+        == "The agent reported a failure."
+    )
+    trace.flush()
+    root = next(
+        span
+        for span in exporter.get_finished_spans()
+        if span.name == "chat.completions"
+    )
+    assert root.status.status_code == StatusCode.ERROR
+    trace.shutdown()
