@@ -27,6 +27,7 @@ from .connectors.langfuse import (
 )
 from .interfaces import router as interface_router
 from .orchestration import diagnostics
+from .orchestration.config import max_parallel_resources
 from .orchestration.registry import ResourceRegistry
 from .storage.history import append_turn, load_session
 from .storage.history import messages as session_messages
@@ -41,6 +42,7 @@ async def lifespan(app):
     load_dotenv(ROOT / ".env")
     logging.basicConfig(level=logging.WARNING)
     diagnostics.logger.setLevel(logging.INFO)
+    max_parallel_resources()
     endpoint = os.environ["LITELLM_ENDPOINT"].rstrip("/").removesuffix("/v1")
     key = os.environ["LITELLM_API_KEY"]
     app.state.model = os.getenv("ROUTING_MODEL", "gpt5.6luna")
@@ -197,6 +199,7 @@ async def chat(body: Chat):
                         app.state.model,
                         prior,
                         root,
+                        session_id=str(sid),
                     )
                     async for event in run(body.message):
                         if event["type"] == "delta":

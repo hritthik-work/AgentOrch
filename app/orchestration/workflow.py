@@ -7,13 +7,14 @@ from app.connectors.gateway import GatewayError
 from . import diagnostics
 from .executors.entry import create_entry
 from .executors.invocation import create_clarification, create_invocation
+from .executors.research import create_research
 from .executors.routing import create_routing
 from .executors.validation import create_validation
 from .registry import ResourceRegistry
 from .schemas import TurnContext
 
 
-def build(gateway, router, model, history, root):
+def build(gateway, router, model, history, root, session_id=None):
     registry = getattr(gateway, "registry", None) or ResourceRegistry(gateway)
     entry = create_entry(registry, model, root)
     route = create_routing(router, model, root)
@@ -26,6 +27,13 @@ def build(gateway, router, model, history, root):
     )
     builder.add_edge(
         validate, clarify, condition=lambda turn: turn.decision.action == "clarify"
+    )
+    builder.add_edge(
+        validate,
+        create_research(gateway, model, root),
+        condition=lambda turn: (
+            turn.decision.action == "invoke" and len(turn.decision.invocations) > 1
+        ),
     )
     for kind in ("model", "a2a", "mcp"):
 
@@ -52,7 +60,8 @@ def build(gateway, router, model, history, root):
         outcome = "success"
         try:
             async for event in graph.run(
-                TurnContext(query=query, history=history), stream=True
+                TurnContext(query=query, history=history, session_id=session_id),
+                stream=True,
             ):
                 if event.type == "executor_invoked":
                     diagnostics.event("executor.started", executor=event.executor_id)

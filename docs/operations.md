@@ -9,6 +9,8 @@ Copy `.env.example` to `.env` and fill in values. Never commit credentials.
 | `LITELLM_ENDPOINT` | Gateway root; a trailing `/v1` is accepted and removed. |
 | `LITELLM_API_KEY` | Bearer credential used for gateway discovery and calls. |
 | `CORPORATE_CA` | Optional path to a PEM CA bundle, loaded by `python run.py` for the API and frontend TLS clients. Relative paths are resolved from the project directory. |
+| `MAX_PARALLEL_RESOURCES` | Maximum independent downstream resources per turn (1–5; default 5). Use 1 for single-resource routing. Routing and synthesis model calls are additional. |
+| `REGISTRY_CACHE_TTL_SECONDS` | Per-chat discovery cache lifetime in seconds (default 300); 0 disables caching. |
 | `ROUTING_MODEL` | Exact discovered model ID for the harness; code default is `gpt5.6luna`. The gateway model must support JSON-object responses. |
 | `DATABASE_URL` | PostgreSQL URL for the backend and Chainlit persistence. |
 | `CHAINLIT_USERNAME` | Local UI account, default `local`. |
@@ -23,7 +25,7 @@ The local `.env` may contain values that differ from `.env.example`; do not copy
 
 ## Startup and checks
 
-With Python 3.12 or 3.13 and a dedicated PostgreSQL database, install with `python -m pip install -e '.[dev]'`, configure `.env`, and run `python run.py`. The launcher starts the API, waits for `/health`, then starts Chainlit. The API initializes the database schema; its initial registry discovery logs a warning on failure and retries on subsequent turns. It does not automatically start PostgreSQL, LiteLLM, Ollama or Langfuse.
+With Python 3.12 or 3.13 and a dedicated PostgreSQL database, install with `python -m pip install -e '.[dev]'`, configure `.env`, and run `python run.py`. The launcher starts the API, waits for `/health`, then starts Chainlit. The API initializes the database schema; its initial registry discovery logs a warning on failure and retries on subsequent turns. Session snapshots are cached with a TTL; stateless OpenAI-compatible calls refresh each turn. It does not automatically start PostgreSQL, LiteLLM, Ollama or Langfuse.
 
 - UI: `http://127.0.0.1:8501`
 - API documentation: `http://127.0.0.1:8000/docs`
@@ -47,7 +49,7 @@ Check the returned warnings, selected resource, answer and references in a real 
 | Discovery fails on a different machine | Compare its `LITELLM_ENDPOINT` (including any gateway path prefix), configured routing model, network/VPN/proxy and trusted CA settings. Inspect `/discovery` and `/registry` warnings for missing OpenAPI operations, HTTP status codes, and policy exclusions. Share sanitized output only; never share API keys. |
 | Agent visible but unavailable | Check the Agent Card version, card retrieval and advertised gateway operations. JSON-RPC versions 0.2, 0.3 and 1.0 are supported; other bindings and versions are excluded. |
 | A2A task completes but the agent reports an analysis failure | Check the agent error code, diagnostic fingerprint and Langfuse trace. A completed transport task does not prove that the agent's internal analysis succeeded. Share the sanitized diagnostic with the agent owner; investigate its input contract and planner. |
-| Registry appears stale | `/registry` reports the last published snapshot and does not trigger refresh. A turn attempts refresh; failures or partial category warnings are shown in progress. |
+| Registry appears stale | `/registry` reports the last published snapshot and does not trigger refresh. Native chat refreshes on a cache miss or expiry; stateless calls refresh each time. Failure warnings are shown in progress. |
 | Clarification instead of a tool call | Inspect eligible descriptions and schemas, user context, and workflow progress. The harness makes a probabilistic selection; it is not guaranteed to choose a particular tool. |
 | No Langfuse trace | Check all three settings and the configured endpoint. Tracing failures do not intentionally stop chat. |
 | TLS certificate verification fails | Configure `CORPORATE_CA` with a readable PEM trust bundle containing the relevant corporate CA and any other roots needed by gateway and Langfuse connections. Restart with `python run.py` and inspect TLS errors; the configured bundle replaces the default CA file for clients that honor it. Certificate verification remains enabled. |

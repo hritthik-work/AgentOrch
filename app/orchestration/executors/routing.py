@@ -5,6 +5,7 @@ from agent_framework import WorkflowContext, executor
 from app.connectors.gateway import metrics
 from app.connectors.langfuse import content, observation, report, routing_cost
 from app.orchestration import diagnostics
+from app.orchestration.config import max_parallel_resources
 from app.orchestration.schemas import Decision, RoutedTurn, TurnContext
 
 
@@ -15,6 +16,7 @@ def create_routing(router, model, root):
             "history": turn.history,
             "query": turn.query,
             "resources": [r.candidate() for r in turn.resources.values()],
+            "max_parallel_resources": max_parallel_resources(),
         }
         diagnostics.event(
             "routing.started",
@@ -57,6 +59,7 @@ def create_routing(router, model, root):
                 action=decision.action,
                 resource_id=decision.resource_id or None,
                 argument_keys=list(decision.arguments),
+                selected_resources=[item.resource_id for item in decision.invocations],
                 sensitive={
                     "reason": decision.reason,
                     "arguments": decision.arguments,

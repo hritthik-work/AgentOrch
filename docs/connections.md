@@ -47,6 +47,8 @@ A completed A2A transport task can still contain an application-level failure. W
 
 ## Timeouts, telemetry and errors
 
-The FastAPI chat paths apply a 120-second overall timeout; gateway HTTP clients are configured with a 45-second timeout, and Chainlit waits up to 130 seconds. A2A polling is also bounded. These limits do not guarantee a remote task has stopped if the local request ends.
+The FastAPI chat paths apply a 120-second overall timeout; each parallel research invocation has a 60-second timeout; gateway HTTP clients are configured with a 45-second timeout, and Chainlit waits up to 130 seconds. A2A polling is also bounded. These limits do not guarantee a remote task has stopped if the local request ends.
 
 When all Langfuse settings are configured, the application exports active OpenTelemetry observations for discovery, routing, validation and invocation. Full input and output capture is enabled by default, including user conversation and tool data; set `LANGFUSE_CAPTURE_CONTENT=false` to disable the application's explicit content capture and Agent Framework sensitive-data capture. Trace context is injected into gateway requests, but downstream trace correlation has not been verified. See [observability](observability.md) for content controls and verification.
+
+Multi-resource research passes each successful result and its references to a gateway model for comparison. The response lists successful source IDs and notes failed sources and truncation. This is one parallel wave, not an autonomous or dependent multi-step research loop. The application does not retry uncertain operations.

@@ -10,13 +10,14 @@ def create_entry(registry, model, root):
     @executor(id="discover")
     async def entry(turn: TurnContext, ctx: WorkflowContext[TurnContext, dict]):
         with observation(root, "gateway.discovery") as span:
-            snapshot = await registry.refresh()
+            snapshot, cache_hit = await registry.get(turn.session_id)
             turn.resources = dict(snapshot.resources)
             diagnostics.event(
                 "discovery.snapshot",
                 model=model,
                 eligible_resources=list(turn.resources),
                 warnings=list(snapshot.warnings),
+                cache_hit=cache_hit,
             )
             if span:
                 report(
@@ -37,7 +38,7 @@ def create_entry(registry, model, root):
             await ctx.yield_output(
                 {
                     "type": "progress",
-                    "detail": f"{len(turn.resources)} eligible resources",
+                    "detail": f"{len(turn.resources)} eligible resources ({'cached' if cache_hit else 'discovered'})",
                     "warnings": list(snapshot.warnings),
                 }
             )
