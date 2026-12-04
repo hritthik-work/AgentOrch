@@ -10,6 +10,9 @@ Copy `.env.example` to `.env` and fill in values. Never commit credentials.
 | `LITELLM_API_KEY` | Bearer credential used for gateway discovery and calls. |
 | `CORPORATE_CA` | Optional path to a PEM CA bundle, loaded by `python run.py` for the API and frontend TLS clients. Relative paths are resolved from the project directory. |
 | `MAX_PARALLEL_RESOURCES` | Maximum independent downstream resources per turn (1–5; default 5). Use 1 for single-resource routing. Routing and synthesis model calls are additional. |
+| `RESEARCH_COVERAGE_THRESHOLD` | Coverage estimate below this value expands qualifying alternatives up to the cap; default `0.8`. |
+| `RESEARCH_RELEVANCE_THRESHOLD` | Minimum estimated relevance of an added resource; default `0.5`. |
+| `RESEARCH_MIN_SOURCES` | Minimum source groups targeted for research-recommended requests; default `2`, bounded by the resource cap. |
 | `REGISTRY_CACHE_TTL_SECONDS` | Per-chat discovery cache lifetime in seconds (default 300); 0 disables caching. |
 | `ROUTING_MODEL` | Exact discovered model ID for the harness; code default is `gpt5.6luna`. The gateway model must support JSON-object responses. |
 | `DATABASE_URL` | PostgreSQL URL for the backend and Chainlit persistence. |
@@ -50,6 +53,7 @@ Check the returned warnings, selected resource, answer and references in a real 
 | Agent visible but unavailable | Check the Agent Card version, card retrieval and advertised gateway operations. JSON-RPC versions 0.2, 0.3 and 1.0 are supported; other bindings and versions are excluded. |
 | A2A task completes but the agent reports an analysis failure | Check the agent error code, diagnostic fingerprint and Langfuse trace. A completed transport task does not prove that the agent's internal analysis succeeded. Share the sanitized diagnostic with the agent owner; investigate its input contract and planner. |
 | Registry appears stale | `/registry` reports the last published snapshot and does not trigger refresh. Native chat refreshes on a cache miss or expiry; stateless calls refresh each time. Failure warnings are shown in progress. |
+| Only one resource selected | Check `routing.coverage_assessment` in Langfuse and `routing.coverage_assessed` console logs for the estimated coverage, candidate scores, thresholds and rejection reasons. Assessment failure or too few qualifying sources is reported in progress. Model scores are not calibrated probabilities. |
 | Clarification instead of a tool call | Inspect eligible descriptions and schemas, user context, and workflow progress. The harness makes a probabilistic selection; it is not guaranteed to choose a particular tool. |
 | No Langfuse trace | Check all three settings and the configured endpoint. Tracing failures do not intentionally stop chat. |
 | TLS certificate verification fails | Configure `CORPORATE_CA` with a readable PEM trust bundle containing the relevant corporate CA and any other roots needed by gateway and Langfuse connections. Restart with `python run.py` and inspect TLS errors; the configured bundle replaces the default CA file for clients that honor it. Certificate verification remains enabled. |

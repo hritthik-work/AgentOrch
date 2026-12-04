@@ -16,7 +16,8 @@ flowchart TB
         direction TB
         ENTRY[Entry and session context] --> REG[Eligible resource registry]
         REG --> ROUTE[Routing harness]
-        ROUTE --> VALIDATE[Validate selection and arguments]
+        ROUTE --> COVERAGE[Assess source coverage]
+        COVERAGE --> VALIDATE[Validate selection and arguments]
         VALIDATE --> SINGLE[Single-resource path]
         VALIDATE --> RESEARCH[Parallel research path]
         VALIDATE --> CLARIFY[Ask for clarification]
@@ -50,7 +51,8 @@ flowchart TD
     C -->|No or expired| E[Discover through LiteLLM]
     D --> F[3. Harness selects relevant resources]
     E --> F
-    F --> G{Decision}
+    F --> ASSESS[Assess coverage and relevant alternatives]
+    ASSESS --> G{Decision}
     G -->|Information missing| H[Ask a clarification question]
     G -->|One resource| I[Invoke single-resource path]
     G -->|Multiple resources| J[4. Validate all selected IDs and tool arguments]
@@ -67,14 +69,14 @@ flowchart TD
     Q --> R
 ```
 
-The maximum is configured by `MAX_PARALLEL_RESOURCES` and cannot exceed five. A value of `1` restricts the workflow to one downstream resource. The routing and synthesis model calls are additional to that limit. The harness chooses how many resources to use; five calls are not made for every question.
+For invocation routes with a resource limit above one, the pre-retrieval coverage assessment uses configurable coverage and relevance thresholds and a target of two source groups for research questions. These are uncalibrated model estimates, not objective confidence scores. The maximum is configured by `MAX_PARALLEL_RESOURCES` and cannot exceed five. A value of `1` restricts the workflow to one downstream resource. The routing and synthesis model calls are additional to that limit. The harness chooses how many resources to use; five calls are not made for every question.
 
 ## Example for a stakeholder walkthrough
 
 A user asks: “What information is available about a topic across our enterprise documents and public sources?”
 
 1. The harness receives the question, relevant conversation history and the eligible resource descriptions.
-2. If appropriate resources are available, it may select an enterprise search tool, a web-search tool and an A2A agent. These are illustrative examples, not guaranteed selections or proof that every deployment has them.
+2. For an invocation, a separate coverage assessment estimates whether corroboration is useful and may add relevant eligible sources. These estimates are not calibrated probabilities. If appropriate resources are available, it may select an enterprise search tool, a web-search tool and an A2A agent. These are illustrative examples, not guaranteed selections or proof that every deployment has them.
 3. The workflow checks the selected IDs and each MCP tool's arguments, then invokes the approved selection through LiteLLM in parallel.
 4. The synthesis model compares the returned material and is instructed to call out disagreements, uncertainty and missing sources. The answer lists the successful resource IDs and includes returned references.
 5. If one source fails, the answer notes that source as unavailable. If every source fails, or synthesis fails, the workflow reports an error instead of presenting a complete comparison.

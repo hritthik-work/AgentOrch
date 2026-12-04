@@ -21,6 +21,16 @@ class Decision(BaseModel):
     invocations: list[Invocation] = Field(default_factory=list, max_length=5)
 
 
+class ScoredInvocation(Invocation):
+    relevance: float = Field(ge=0, le=1, allow_inf_nan=False)
+
+
+class CoverageAssessment(BaseModel):
+    research_recommended: bool
+    coverage_score: float = Field(ge=0, le=1, allow_inf_nan=False)
+    candidates: list[ScoredInvocation] = Field(max_length=100)
+
+
 @dataclass
 class TurnContext:
     query: str

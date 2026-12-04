@@ -10,6 +10,7 @@ These documents describe the current code, not a promised production architectur
 - [Observability and Langfuse](observability.md): trace structure, content capture, propagation and verification.
 - [Operations and troubleshooting](operations.md): configuration, startup, verification, and common failure modes.
 - [Backend code map](structure/backend.md): where to find the implementation and which parts of the proposed layout remain unfinished.
+- [V5 coverage-routing plan](plan/v5-coverage-routing.md): threshold-based expansion and traceability.
 - [V5 multi-resource plan](plan/v5-multi-resource.md): bounded research and caching design.
 - [Original architecture plan](plan/plan1): design intent and future ideas; it is not an implementation checklist showing completed work.
 

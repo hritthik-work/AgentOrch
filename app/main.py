@@ -27,7 +27,11 @@ from .connectors.langfuse import (
 )
 from .interfaces import router as interface_router
 from .orchestration import diagnostics
-from .orchestration.config import max_parallel_resources
+from .orchestration.config import (
+    max_parallel_resources,
+    minimum_research_sources,
+    research_threshold,
+)
 from .orchestration.registry import ResourceRegistry
 from .storage.history import append_turn, load_session
 from .storage.history import messages as session_messages
@@ -43,6 +47,9 @@ async def lifespan(app):
     logging.basicConfig(level=logging.WARNING)
     diagnostics.logger.setLevel(logging.INFO)
     max_parallel_resources()
+    minimum_research_sources()
+    research_threshold("RESEARCH_COVERAGE_THRESHOLD", 0.8)
+    research_threshold("RESEARCH_RELEVANCE_THRESHOLD", 0.5)
     endpoint = os.environ["LITELLM_ENDPOINT"].rstrip("/").removesuffix("/v1")
     key = os.environ["LITELLM_API_KEY"]
     app.state.model = os.getenv("ROUTING_MODEL", "gpt5.6luna")
