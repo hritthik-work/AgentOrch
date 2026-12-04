@@ -8,6 +8,7 @@ Copy `.env.example` to `.env` and fill in values. Never commit credentials.
 | --- | --- |
 | `LITELLM_ENDPOINT` | Gateway root; a trailing `/v1` is accepted and removed. |
 | `LITELLM_API_KEY` | Bearer credential used for gateway discovery and calls. |
+| `CORPORATE_CA` | Optional path to a PEM CA bundle, loaded by `python run.py` for the API and frontend TLS clients. Relative paths are resolved from the project directory. |
 | `ROUTING_MODEL` | Exact discovered model ID for the harness; code default is `gpt5.6luna`. The gateway model must support JSON-object responses. |
 | `DATABASE_URL` | PostgreSQL URL for the backend and Chainlit persistence. |
 | `CHAINLIT_USERNAME` | Local UI account, default `local`. |
@@ -45,4 +46,5 @@ Check the returned warnings, selected resource, answer and references in a real 
 | Registry appears stale | `/registry` reports the last published snapshot and does not trigger refresh. A turn attempts refresh; failures or partial category warnings are shown in progress. |
 | Clarification instead of a tool call | Inspect eligible descriptions and schemas, user context, and workflow progress. The harness makes a probabilistic selection; it is not guaranteed to choose a particular tool. |
 | No Langfuse trace | Check all three settings and the configured endpoint. Tracing failures do not intentionally stop chat. |
+| TLS certificate verification fails | Configure `CORPORATE_CA` with a readable PEM trust bundle containing the relevant corporate CA and any other roots needed by gateway and Langfuse connections. Restart with `python run.py` and inspect TLS errors; the configured bundle replaces the default CA file for clients that honor it. Certificate verification remains enabled. |
 | Stream ends without completion | Check API and gateway logs, timeouts and downstream errors. Partial text may have appeared even though the turn was not committed. |

@@ -19,6 +19,8 @@ Fill in the LiteLLM endpoint and execution key, Langfuse endpoint and keys, and 
 
 With PostgreSQL running, start the application from this directory. The launcher waits for the API to finish initializing before it starts Chainlit. Press Ctrl+C to stop both services.
 
+If your network uses a corporate certificate authority, set `CORPORATE_CA` in `.env` to the path of a PEM CA bundle. The launcher applies the bundle to the API and Chainlit processes, including OpenTelemetry trace export. Use a bundle containing every root those connections need; it replaces the default CA file for clients that honor the setting. The launcher also enables `truststore` in both processes. For direct Uvicorn or Chainlit launches, configure TLS separately.
+
 ```sh
 python run.py
 ```
