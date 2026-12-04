@@ -27,6 +27,7 @@ from .connectors.langfuse import (
     report,
 )
 from .orchestration.registry import ResourceRegistry
+from .orchestration import diagnostics
 from .storage.history import append_turn, load_session, messages as session_messages
 from .workflow import build, harness
 
@@ -37,6 +38,8 @@ log = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app):
     load_dotenv(ROOT / ".env")
+    logging.basicConfig(level=logging.WARNING)
+    diagnostics.logger.setLevel(logging.INFO)
     endpoint = os.environ["LITELLM_ENDPOINT"].rstrip("/").removesuffix("/v1")
     key = os.environ["LITELLM_API_KEY"]
     app.state.model = os.getenv("ROUTING_MODEL", "gpt5.6luna")
@@ -152,6 +155,7 @@ async def chat(body: Chat):
 
     async def stream():
         with (
+            diagnostics.execution(str(execution)),
             propagate_attributes(
                 session_id=str(sid), metadata={"execution_id": str(execution)}
             ),

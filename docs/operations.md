@@ -15,6 +15,7 @@ Copy `.env.example` to `.env` and fill in values. Never commit credentials.
 | `CHAINLIT_PASSWORD` | Nonempty local UI password. |
 | `CHAINLIT_AUTH_SECRET` | Chainlit token-signing secret. Generate with `chainlit create-secret`. |
 | `READ_ONLY_MCP_TOOLS` | Optional comma-separated exact `server_id/tool_name` entries, after verifying they are read-only. |
+| `ORCH_LOG_CONTENT` | Defaults to `false`; when enabled, orchestration console logs include questions, history, decision reasons and arguments. |
 | `LANGFUSE_CAPTURE_CONTENT` | Defaults to `true`; controls explicit input/output content and Agent Framework sensitive-data capture. |
 | `LANGFUSE_ENDPOINT`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional tracing; all three must be set to initialize Langfuse. |
 

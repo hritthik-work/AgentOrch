@@ -2,6 +2,7 @@ from agent_framework import WorkflowContext, executor
 
 from app.connectors.gateway import GatewayError
 from app.connectors.langfuse import content, observation, report
+from app.orchestration import diagnostics
 from app.orchestration.schemas import TurnContext
 
 
@@ -11,6 +12,12 @@ def create_entry(registry, model, root):
         with observation(root, "gateway.discovery") as span:
             snapshot = await registry.refresh()
             turn.resources = dict(snapshot.resources)
+            diagnostics.event(
+                "discovery.snapshot",
+                model=model,
+                eligible_resources=list(turn.resources),
+                warnings=list(snapshot.warnings),
+            )
             if span:
                 report(
                     span.update,

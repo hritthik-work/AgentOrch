@@ -10,6 +10,10 @@ The gateway connector and routing-model client inject W3C `traceparent`/`tracest
 
 The trace exporter is configured to include OpenTelemetry spans rather than only Langfuse's default LLM span selection. Consequently, additional instrumented libraries may emit infrastructure spans. The current application does not configure a separate OpenTelemetry metrics or logs exporter; it does not guarantee every remote operation or distributed-service span is captured. Usage and cost are shown only when a downstream response reports them. The app does not invent missing values.
 
+The API process also writes structured `orchestration` JSON lines to its console. These cover discovery category results, individual tool exclusion reasons, eligible candidate IDs, the routing action and selected ID, validation, invocation and response synthesis. `execution_id` matches the native chat session event; `workflow_id` identifies the workflow run, and `trace_id` links it to Langfuse when enabled. Startup discovery can have no execution ID. These application logs are not automatically exported as OpenTelemetry logs.
+
+Normal diagnostic logs omit questions, history, generated reasons and argument values. Set `ORCH_LOG_CONTENT=true` before startup only when those details are needed in console logs; this can expose confidential data in log files. This switch is separate from `LANGFUSE_CAPTURE_CONTENT` and does not change Langfuse content capture.
+
 ## Content and privacy
 
 `LANGFUSE_CAPTURE_CONTENT` defaults to `true`: application observations can include the user question, conversation history, eligible resource descriptions and schemas, routing decision, tool arguments and query, answer and references. Agent Framework sensitive-data instrumentation is also enabled in this mode. This can send confidential enterprise data to the configured Langfuse project. Review its access controls, residency, retention, encryption, data classification, and deletion policy before using real data; gateway logging is separately controlled.

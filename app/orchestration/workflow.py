@@ -4,6 +4,7 @@ from agent_framework import WorkflowBuilder
 
 from app.connectors.gateway import GatewayError
 
+from . import diagnostics
 from .executors.entry import create_entry
 from .executors.invocation import create_clarification, create_invocation
 from .executors.routing import create_routing
@@ -42,19 +43,35 @@ def build(gateway, router, model, history, root):
     graph = builder.build()
 
     async def run(query):
-        async for event in graph.run(
-            TurnContext(query=query, history=history), stream=True
-        ):
-            if event.type == "executor_invoked":
-                yield {"type": "progress", "detail": event.executor_id}
-            elif event.type in ("output", "intermediate"):
-                yield event.data
-            elif event.type in ("failed", "executor_failed", "error"):
-                details = event.details
-                if details and details.error_type == "GatewayError":
-                    raise GatewayError(details.message)
-                raise GatewayError(
-                    f"Workflow failed during {event.executor_id or 'execution'}"
-                )
+        tokens = diagnostics.start(root)
+        diagnostics.event(
+            "workflow.started",
+            sensitive={"query": query, "history": history},
+            history_messages=len(history),
+        )
+        try:
+            async for event in graph.run(
+                TurnContext(query=query, history=history), stream=True
+            ):
+                if event.type == "executor_invoked":
+                    diagnostics.event("executor.started", executor=event.executor_id)
+                    yield {"type": "progress", "detail": event.executor_id}
+                elif event.type in ("output", "intermediate"):
+                    yield event.data
+                elif event.type in ("failed", "executor_failed", "error"):
+                    details = event.details
+                    diagnostics.event(
+                        "workflow.failed",
+                        executor=event.executor_id,
+                        error_type=getattr(details, "error_type", None),
+                    )
+                    if details and details.error_type == "GatewayError":
+                        raise GatewayError(details.message)
+                    raise GatewayError(
+                        f"Workflow failed during {event.executor_id or 'execution'}"
+                    )
+            diagnostics.event("workflow.completed")
+        finally:
+            diagnostics.reset(tokens)
 
     return run

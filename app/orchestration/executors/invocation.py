@@ -5,6 +5,7 @@ from typing import Never
 from agent_framework import WorkflowContext, executor
 
 from app.connectors.langfuse import content, observation, report
+from app.orchestration import diagnostics
 from app.orchestration.schemas import RoutedTurn
 
 log = logging.getLogger(__name__)
@@ -16,6 +17,12 @@ def create_invocation(kind, gateway, root, model):
         decision, context = turn.decision, turn.context
         resource = context.resources[decision.resource_id]
         query = (decision.query or context.query) if kind == "a2a" else context.query
+        diagnostics.event(
+            "invocation.started",
+            resource_id=resource.id,
+            kind=kind,
+            sensitive={"query": query, "arguments": decision.arguments},
+        )
         with observation(
             root,
             f"invoke.{kind}",
@@ -55,6 +62,13 @@ def create_invocation(kind, gateway, root, model):
                         {"answer": "".join(answer), "references": references}
                     ),
                 )
+            diagnostics.event(
+                "invocation.completed",
+                resource_id=resource.id,
+                kind=kind,
+                result_characters=sum(len(a) for a in answer),
+                references=len(references),
+            )
         if kind == "mcp":
             await ctx.yield_output(
                 {
@@ -101,11 +115,22 @@ def create_invocation(kind, gateway, root, model):
                         report(synthesis.update, output=content("".join(generated)))
             except Exception as exc:
                 log.warning("MCP response synthesis failed (%s)", type(exc).__name__)
+                diagnostics.event(
+                    "synthesis.failed",
+                    resource_id=resource.id,
+                    error_type=type(exc).__name__,
+                )
                 synthesized = False
                 generated = [
                     "The orchestrator could not summarize the tool result. The result returned by the MCP tool is shown below:\n\n",
                     "".join(answer),
                 ]
+            if synthesized:
+                diagnostics.event(
+                    "synthesis.completed",
+                    resource_id=resource.id,
+                    output_characters=sum(len(part) for part in generated),
+                )
             await ctx.yield_output(
                 {
                     "type": "delta",
@@ -126,6 +151,9 @@ def create_invocation(kind, gateway, root, model):
 def create_clarification():
     @executor(id="clarify")
     async def clarify(turn: RoutedTurn, ctx: WorkflowContext[Never, dict]):
+        diagnostics.event(
+            "response.clarify", sensitive={"reason": turn.decision.reason}
+        )
         await ctx.yield_output({"type": "delta", "value": turn.decision.reason})
 
     return clarify

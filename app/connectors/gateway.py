@@ -8,6 +8,8 @@ from uuid import uuid4
 
 import httpx
 
+from app.orchestration import diagnostics
+
 
 class GatewayError(ValueError):
     def __init__(self, message, *, diagnostic=None):
@@ -24,6 +26,7 @@ class Resource:
     schema: dict = field(default_factory=dict)
     server: str = ""
     stream_path: str = ""
+    server_name: str = ""
 
     @property
     def id(self):
@@ -35,6 +38,7 @@ class Resource:
             "kind": self.kind,
             "name": self.name,
             "server_id": self.server or None,
+            "server_name": self.server_name or None,
             "description": self.description,
             "input_schema": self.schema,
         }
@@ -221,6 +225,11 @@ class Gateway:
                     continue
                 hints = t.get("annotations") or {}
                 if not isinstance(hints, dict):
+                    diagnostics.event(
+                        "discovery.tool_excluded",
+                        resource=f"mcp:{server}/{name}",
+                        reason="invalid_annotations",
+                    )
                     warnings.append(
                         f"Skipped MCP tool with invalid annotations: {server}/{name}"
                     )
@@ -229,6 +238,13 @@ class Gateway:
                     hints.get("readOnlyHint") is True
                     or f"{server}/{name}" in self.approved
                 ):
+                    diagnostics.event(
+                        "discovery.tool_excluded",
+                        resource=f"mcp:{server}/{name}",
+                        reason="destructive_hint"
+                        if hints.get("destructiveHint")
+                        else "missing_read_only_approval",
+                    )
                     excluded["policy"] += 1
                     continue
                 if isinstance(t.get("inputSchema"), dict):
@@ -240,9 +256,21 @@ class Gateway:
                             endpoint,
                             t["inputSchema"],
                             server,
+                            server_name=(
+                                info.get("server_name")
+                                if isinstance(info, dict)
+                                else None
+                            )
+                            or t.get("server_name")
+                            or "",
                         )
                     )
                 else:
+                    diagnostics.event(
+                        "discovery.tool_excluded",
+                        resource=f"mcp:{server}/{name}",
+                        reason="missing_input_schema",
+                    )
                     excluded["schema"] += 1
             if excluded["policy"]:
                 warnings.append(
@@ -281,6 +309,12 @@ class Gateway:
                     if not str(card.get("protocolVersion", "0.3")).startswith(
                         ("0.2", "0.3")
                     ):
+                        diagnostics.event(
+                            "discovery.agent_excluded",
+                            resource=f"a2a:{name}",
+                            reason="unsupported_protocol_version",
+                            protocol_version=str(card.get("protocolVersion")),
+                        )
                         raise GatewayError("Unsupported A2A version")
                     stream_path = ""
                     if (card.get("capabilities") or {}).get(
@@ -318,8 +352,18 @@ class Gateway:
                 warnings.append(
                     f"{kind} discovery unavailable: {diagnostic or type(result).__name__}"
                 )
+                diagnostics.event(
+                    "discovery.category_failed",
+                    category=kind,
+                    diagnostic=diagnostic or type(result).__name__,
+                )
             else:
                 inventory.update((r.id, r) for r in result)
+                diagnostics.event(
+                    "discovery.category_completed",
+                    category=kind,
+                    eligible_count=len(result),
+                )
         return inventory, warnings
 
     async def invoke(self, resource, arguments, query, history):

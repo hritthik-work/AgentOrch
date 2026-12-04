@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from .connectors.gateway import GatewayError
 from .connectors.langfuse import content, observation, report
+from .orchestration import diagnostics
 from .workflow import build
 
 router = APIRouter()
@@ -183,11 +184,16 @@ async def completions(body: Completion, request: Request):
         answered = False
         answer = []
         async with asyncio.timeout(120):
-            with observation(
-                state.trace,
-                "chat.completions",
-                input=content({"messages": [m.model_dump() for m in body.messages]}),
-            ) as root:
+            with (
+                diagnostics.execution(base["id"]),
+                observation(
+                    state.trace,
+                    "chat.completions",
+                    input=content(
+                        {"messages": [m.model_dump() for m in body.messages]}
+                    ),
+                ) as root,
+            ):
                 run = build(state.gateway, state.router, state.model, history, root)
                 async for event in run(body.messages[-1].content):
                     if event["type"] == "delta" and event["value"]:

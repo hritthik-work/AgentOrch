@@ -4,6 +4,7 @@ from agent_framework import WorkflowContext, executor
 
 from app.connectors.gateway import metrics
 from app.connectors.langfuse import content, observation, report, routing_cost
+from app.orchestration import diagnostics
 from app.orchestration.schemas import Decision, RoutedTurn, TurnContext
 
 
@@ -15,6 +16,13 @@ def create_routing(router, model, root):
             "query": turn.query,
             "resources": [r.candidate() for r in turn.resources.values()],
         }
+        diagnostics.event(
+            "routing.started",
+            model=model,
+            candidate_ids=[r.id for r in turn.resources.values()],
+            history_messages=len(turn.history),
+            sensitive={"query": turn.query, "history": turn.history},
+        )
         with observation(
             root,
             "routing",
@@ -35,8 +43,26 @@ def create_routing(router, model, root):
                         getattr(result, "usage_details", None), routing_cost.get()
                     ),
                 )
-            await ctx.send_message(
-                RoutedTurn(turn, Decision.model_validate_json(result.text))
+            try:
+                decision = Decision.model_validate_json(result.text)
+            except ValueError as exc:
+                diagnostics.event(
+                    "routing.invalid_response",
+                    error_type=type(exc).__name__,
+                    sensitive={"response": result.text},
+                )
+                raise
+            diagnostics.event(
+                "routing.decision",
+                action=decision.action,
+                resource_id=decision.resource_id or None,
+                argument_keys=list(decision.arguments),
+                sensitive={
+                    "reason": decision.reason,
+                    "arguments": decision.arguments,
+                    "query": decision.query,
+                },
             )
+            await ctx.send_message(RoutedTurn(turn, decision))
 
     return route
