@@ -105,6 +105,7 @@ async def inventory(request, categories):
                                     "skills",
                                     "capabilities",
                                     "protocolVersion",
+                                    "supportedInterfaces",
                                 )
                                 if k in card
                             }

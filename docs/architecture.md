@@ -41,7 +41,7 @@ The harness gets conversation history as JSON input to the routing request. Its 
 
 `ResourceRegistry` is an in-memory snapshot of **eligible** resources, not a complete local copy of all gateway entries. It is initialized at startup and refreshed on each turn. A turn uses the snapshot returned by its refresh for both routing and validation. If discovery itself fails, that turn fails rather than falling back to an older snapshot. Individual category failures may yield a partial snapshot with warnings. A successful earlier snapshot remains inspectable via `GET /registry` until replaced; the endpoint does not refresh it.
 
-`GET /discovery` queries the gateway separately and shows a broader inventory, including resources that are not eligible for routing. Visibility there is not authorization to invoke. MCP tools require a schema and an affirmative read-only hint or explicit allowlist entry; a destructive hint excludes them. A2A eligibility requires a supported Agent Card protocol version and discovered operations. The public model alias is excluded to reduce self-invocation.
+`GET /discovery` queries the gateway separately and shows a broader inventory, including resources that are not eligible for routing. Visibility there is not authorization to invoke. MCP tools require a schema. Unannotated tools are eligible; destructive hints exclude them and explicit non-read-only hints require an allowlist entry. An absent hint does not guarantee read-only behavior. A2A eligibility requires a supported Agent Card protocol version and discovered operations. The public model alias is excluded to reduce self-invocation.
 
 ## Current scope
 

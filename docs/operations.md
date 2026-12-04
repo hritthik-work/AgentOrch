@@ -14,7 +14,7 @@ Copy `.env.example` to `.env` and fill in values. Never commit credentials.
 | `CHAINLIT_USERNAME` | Local UI account, default `local`. |
 | `CHAINLIT_PASSWORD` | Nonempty local UI password. |
 | `CHAINLIT_AUTH_SECRET` | Chainlit token-signing secret. Generate with `chainlit create-secret`. |
-| `READ_ONLY_MCP_TOOLS` | Optional comma-separated exact `server_id/tool_name` entries, after verifying they are read-only. |
+| `READ_ONLY_MCP_TOOLS` | Optional comma-separated exact `server_id/tool_name` entries overriding an explicit `readOnlyHint: false`. A destructive hint still excludes a tool. |
 | `ORCH_LOG_CONTENT` | Defaults to `false`; when enabled, orchestration console logs include questions, history, decision reasons and arguments. |
 | `LANGFUSE_CAPTURE_CONTENT` | Defaults to `true`; controls explicit input/output content and Agent Framework sensitive-data capture. |
 | `LANGFUSE_ENDPOINT`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Optional tracing; all three must be set to initialize Langfuse. |
@@ -45,7 +45,7 @@ Check the returned warnings, selected resource, answer and references in a real 
 | `Routing model unavailable` | Compare `ROUTING_MODEL` exactly to `/discovery/models`; check the gateway key and supported chat endpoint. |
 | Tool visible in `/discovery` but absent from `/registry` | Check its schema, server ID, read-only annotation, destructive hint and allowlist; also check discovery warnings. |
 | Discovery fails on a different machine | Compare its `LITELLM_ENDPOINT` (including any gateway path prefix), configured routing model, network/VPN/proxy and trusted CA settings. Inspect `/discovery` and `/registry` warnings for missing OpenAPI operations, HTTP status codes, and policy exclusions. Share sanitized output only; never share API keys. |
-| Agent visible but unavailable | Check the Agent Card version, card retrieval and advertised gateway operations. Current A2A support is 0.2/0.3, not 1.0. |
+| Agent visible but unavailable | Check the Agent Card version, card retrieval and advertised gateway operations. JSON-RPC versions 0.2, 0.3 and 1.0 are supported; other bindings and versions are excluded. |
 | Registry appears stale | `/registry` reports the last published snapshot and does not trigger refresh. A turn attempts refresh; failures or partial category warnings are shown in progress. |
 | Clarification instead of a tool call | Inspect eligible descriptions and schemas, user context, and workflow progress. The harness makes a probabilistic selection; it is not guaranteed to choose a particular tool. |
 | No Langfuse trace | Check all three settings and the configured endpoint. Tracing failures do not intentionally stop chat. |

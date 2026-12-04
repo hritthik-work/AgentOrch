@@ -64,6 +64,7 @@ def build(gateway, router, model, history, root):
                         "workflow.failed",
                         executor=event.executor_id,
                         error_type=getattr(details, "error_type", None),
+                        sensitive={"message": getattr(details, "message", None)},
                     )
                     if details and details.error_type == "GatewayError":
                         raise GatewayError(details.message)

@@ -158,7 +158,7 @@ def test_task_polling_is_bounded(monkeypatch):
     assert calls == ["message/send"] + ["tasks/get"] * 20
 
 
-def test_discovery_keeps_valid_tools_and_requires_explicit_approval():
+def test_discovery_keeps_unannotated_tools_and_skips_bad_records():
     paths = {
         "/v1/models": {"get": {}},
         "/v1/chat/completions": {"post": {}},
@@ -189,7 +189,7 @@ def test_discovery_keeps_valid_tools_and_requires_explicit_approval():
             return await Gateway(http, approved).discover()
 
     resources, warnings = asyncio.run(run([]))
-    assert "mcp:bing/azure_bing_search" not in resources
+    assert "mcp:bing/azure_bing_search" in resources
     assert any("without server ID" in warning for warning in warnings)
     resources, _ = asyncio.run(run(["bing/azure_bing_search"]))
     assert "mcp:bing/azure_bing_search" in resources
@@ -218,7 +218,7 @@ def test_discovery_reports_specific_missing_or_forbidden_operations():
                         "name": "unsafe",
                         "mcp_info": {"server_id": "s"},
                         "inputSchema": {},
-                        "annotations": None,
+                        "annotations": {"readOnlyHint": False},
                     }
                 ]
             },
@@ -235,5 +235,58 @@ def test_discovery_reports_specific_missing_or_forbidden_operations():
                 "1 MCP tools excluded by read-only policy" in w for w in warnings
             )
             assert "sensitive server detail" not in str(warnings)
+
+    asyncio.run(run())
+
+
+def test_unannotated_tools_eligible_but_destructive_always_excluded():
+    paths = {
+        "/v1/models": {"get": {}},
+        "/v1/chat/completions": {"post": {}},
+        "/mcp-rest/tools/list": {"get": {}},
+        "/mcp-rest/tools/call": {"post": {}},
+    }
+
+    def tool(name, annotations):
+        return {
+            "name": name,
+            "server_id": "s",
+            "annotations": annotations,
+            "inputSchema": {"type": "object"},
+        }
+
+    def transport(req):
+        return httpx.Response(
+            200,
+            json={
+                "/openapi.json": {"paths": paths},
+                "/v1/models": {"data": [{"id": "router"}]},
+                "/mcp-rest/tools/list": {
+                    "tools": [
+                        tool("bing", None),
+                        tool("sinequa", {}),
+                        tool("destructive", {"destructiveHint": True}),
+                        tool("not_readonly", {"readOnlyHint": False}),
+                        tool("invalid", {"readOnlyHint": "false"}),
+                    ]
+                },
+            }[req.url.path],
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="https://gateway", transport=httpx.MockTransport(transport)
+        ) as client:
+            resources, warnings = await Gateway(client, ["s/destructive"]).discover()
+            assert "mcp:s/bing" in resources and "mcp:s/sinequa" in resources
+            assert (
+                "mcp:s/destructive" not in resources
+                and "mcp:s/not_readonly" not in resources
+                and "mcp:s/invalid" not in resources
+            )
+            assert any(
+                "s/destructive" in warning and "destructive_hint" in warning
+                for warning in warnings
+            )
 
     asyncio.run(run())

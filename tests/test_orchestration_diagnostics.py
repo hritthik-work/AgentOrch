@@ -28,7 +28,7 @@ def test_sinequa_eligibility_context_and_decision_logs(caplog, monkeypatch):
                     {
                         "name": "search_documents_globalsearch",
                         "mcp_info": {"server_id": "s", "server_name": "Sinequa_MCP"},
-                        "annotations": None,
+                        "annotations": {"readOnlyHint": False},
                         "inputSchema": {"type": "object"},
                     }
                 ]
@@ -68,8 +68,7 @@ def test_sinequa_eligibility_context_and_decision_logs(caplog, monkeypatch):
         if record.name == logger.name
     ]
     assert any(
-        r["stage"] == "discovery.tool_excluded"
-        and r["reason"] == "missing_read_only_approval"
+        r["stage"] == "discovery.tool_excluded" and r["reason"] == "not_read_only"
         for r in records
     )
     decision = next(r for r in records if r["stage"] == "routing.decision")

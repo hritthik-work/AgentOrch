@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from urllib.parse import quote
 from uuid import uuid4
@@ -27,6 +28,7 @@ class Resource:
     server: str = ""
     stream_path: str = ""
     server_name: str = ""
+    protocol_version: str = ""
 
     @property
     def id(self):
@@ -39,6 +41,7 @@ class Resource:
             "name": self.name,
             "server_id": self.server or None,
             "server_name": self.server_name or None,
+            "protocol_version": self.protocol_version or None,
             "description": self.description,
             "input_schema": self.schema,
         }
@@ -234,20 +237,40 @@ class Gateway:
                         f"Skipped MCP tool with invalid annotations: {server}/{name}"
                     )
                     continue
-                if hints.get("destructiveHint") or not (
-                    hints.get("readOnlyHint") is True
-                    or f"{server}/{name}" in self.approved
+                if hints.get("readOnlyHint") is not None and not isinstance(
+                    hints["readOnlyHint"], bool
                 ):
+                    warnings.append(
+                        f"MCP tool {server}/{name} excluded: invalid read-only annotation"
+                    )
+                    continue
+                if hints.get("destructiveHint") or (
+                    hints.get("readOnlyHint") is False
+                    and f"{server}/{name}" not in self.approved
+                ):
+                    reason = (
+                        "destructive_hint"
+                        if hints.get("destructiveHint")
+                        else "not_read_only"
+                    )
                     diagnostics.event(
                         "discovery.tool_excluded",
                         resource=f"mcp:{server}/{name}",
-                        reason="destructive_hint"
-                        if hints.get("destructiveHint")
-                        else "missing_read_only_approval",
+                        reason=reason,
                     )
+                    warnings.append(f"MCP tool {server}/{name} excluded: {reason}")
                     excluded["policy"] += 1
                     continue
                 if isinstance(t.get("inputSchema"), dict):
+                    diagnostics.event(
+                        "discovery.tool_eligible",
+                        resource=f"mcp:{server}/{name}",
+                        policy="read_only_hint"
+                        if hints.get("readOnlyHint") is True
+                        else "explicit_allowlist"
+                        if f"{server}/{name}" in self.approved
+                        else "unannotated",
+                    )
                     found.append(
                         Resource(
                             "mcp",
@@ -306,20 +329,40 @@ class Gateway:
                     card = await self.request(
                         "GET", card_path.replace("{agent_id}", token)
                     )
-                    if not str(card.get("protocolVersion", "0.3")).startswith(
-                        ("0.2", "0.3")
-                    ):
+                    interfaces = card.get("supportedInterfaces")
+                    if interfaces:
+                        versions = [
+                            str(i.get("protocolVersion", ""))
+                            for i in interfaces
+                            if isinstance(i, dict)
+                            and str(i.get("protocolBinding", "")).upper()
+                            in ("JSONRPC", "JSON-RPC")
+                        ]
+                        version = next(
+                            (
+                                v
+                                for v in versions
+                                if re.fullmatch(r"(?:0\.[23]|1\.0)(?:\.\d+)?", v)
+                            ),
+                            "",
+                        )
+                    else:
+                        version = str(card.get("protocolVersion", "0.3"))
+                    if not re.fullmatch(r"(?:0\.[23]|1\.0)(?:\.\d+)?", version):
                         diagnostics.event(
                             "discovery.agent_excluded",
                             resource=f"a2a:{name}",
                             reason="unsupported_protocol_version",
-                            protocol_version=str(card.get("protocolVersion")),
+                            protocol_version=version
+                            or "unsupported JSON-RPC interface",
                         )
                         raise GatewayError("Unsupported A2A version")
                     stream_path = ""
-                    if (card.get("capabilities") or {}).get(
-                        "streaming"
-                    ) and "post" in paths.get("/a2a/{agent_id}/message/stream", {}):
+                    if (
+                        not version.startswith("1.")
+                        and (card.get("capabilities") or {}).get("streaming")
+                        and "post" in paths.get("/a2a/{agent_id}/message/stream", {})
+                    ):
                         stream_path = f"a2a/{token}/message/stream"
                     found.append(
                         Resource(
@@ -334,10 +377,22 @@ class Gateway:
                             ),
                             endpoint,
                             stream_path=stream_path,
+                            protocol_version=version,
                         )
                     )
-                except (httpx.HTTPError, ValueError):
-                    warnings.append(f"Agent Card unavailable or unsupported: {name}")
+                except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
+                    reason = (
+                        "unsupported JSON-RPC protocol version or binding"
+                        if isinstance(exc, GatewayError)
+                        and str(exc) == "Unsupported A2A version"
+                        else f"Agent Card unavailable or invalid ({type(exc).__name__})"
+                    )
+                    warnings.append(f"A2A agent {name} excluded: {reason}")
+                    diagnostics.event(
+                        "discovery.agent_unavailable",
+                        resource=f"a2a:{name}",
+                        reason=reason,
+                    )
             return found
 
         inventory = {}
@@ -427,11 +482,19 @@ class Gateway:
                 )
             yield "raw_result", result
         else:
+            is_v1 = resource.protocol_version.startswith("1.")
 
             async def rpc(method, params):
+                diagnostics.event(
+                    "a2a.request",
+                    resource=resource.id,
+                    protocol_version=resource.protocol_version or "0.3",
+                    method=method,
+                )
                 data = await self.request(
                     "POST",
                     resource.path,
+                    **({"headers": {"A2A-Version": "1.0"}} if is_v1 else {}),
                     json={
                         "jsonrpc": "2.0",
                         "id": str(uuid4()),
@@ -440,17 +503,29 @@ class Gateway:
                     },
                 )
                 if "error" in data:
-                    raise GatewayError("A2A request failed")
+                    error = data["error"]
+                    code = error.get("code") if isinstance(error, dict) else None
+                    diagnostics.event(
+                        "a2a.rpc_error", resource=resource.id, method=method, code=code
+                    )
+                    raise GatewayError(
+                        f"A2A {method} request failed (JSON-RPC code {code})"
+                    )
+                if not isinstance(data.get("result"), dict):
+                    raise GatewayError(f"A2A {method} returned an invalid response")
                 return data["result"]
 
             params = {
                 "message": {
-                    "role": "user",
-                    "kind": "message",
+                    "role": "ROLE_USER" if is_v1 else "user",
                     "messageId": str(uuid4()),
-                    "parts": [{"kind": "text", "text": query}],
+                    "parts": [{"text": query}]
+                    if is_v1
+                    else [{"kind": "text", "text": query}],
                 }
             }
+            if not is_v1:
+                params["message"]["kind"] = "message"
             if resource.stream_path:
                 body = {
                     "jsonrpc": "2.0",
@@ -502,14 +577,36 @@ class Gateway:
                         metrics(cost=response.headers.get("x-litellm-response-cost")),
                     )
                 return
-            result = await rpc("message/send", params)
+            result = await rpc("SendMessage" if is_v1 else "message/send", params)
+            is_task = False
+            if is_v1:
+                if ("task" in result) == ("message" in result):
+                    raise GatewayError("A2A SendMessage returned an invalid result")
+                is_task = "task" in result
+                result = result.get("task") or result.get("message")
+                if not isinstance(result, dict):
+                    raise GatewayError("A2A SendMessage returned an invalid result")
+
+            def state_of(value):
+                state = value.get("status", {}).get("state")
+                return (
+                    state.removeprefix("TASK_STATE_").lower().replace("_", "-")
+                    if isinstance(state, str)
+                    else None
+                )
+
             for _ in range(20):
-                state = result.get("status", {}).get("state")
+                state = state_of(result)
+                diagnostics.event("a2a.task_status", resource=resource.id, state=state)
                 if state not in ("submitted", "working"):
                     break
+                if not result.get("id"):
+                    raise GatewayError("A2A working task has no ID")
                 await asyncio.sleep(1)
-                result = await rpc("tasks/get", {"id": result["id"]})
-            if result.get("status", {}).get("state") not in (
+                result = await rpc(
+                    "GetTask" if is_v1 else "tasks/get", {"id": result["id"]}
+                )
+            if (is_task and state_of(result) is None) or state_of(result) not in (
                 None,
                 "completed",
                 "input-required",
